@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>netstandard2.1</TargetFramework>
+    <LangVersion>14</LangVersion>
+    <NuGetAudit>false</NuGetAudit>
+    <Root>$(MSBuildProjectDirectory)\..\run</Root>
+    <Managed>$(Root)\Hollow Knight Silksong_Data\Managed</Managed>
+    <OutputPath>$(Root)\BepInEx\plugins\Probe</OutputPath>
+    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+    <DebugType>none</DebugType>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="$(Managed)\UnityEngine*.dll;$(Managed)\TeamCherry.TK2D.dll;$(Managed)\Assembly-CSharp.dll;$(Root)\BepInEx\core\BepInEx.dll;$(Root)\BepInEx\core\0Harmony.dll" Private="false"/>
+  </ItemGroup>
+</Project>

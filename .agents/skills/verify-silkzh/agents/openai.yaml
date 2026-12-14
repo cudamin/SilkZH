@@ -1,0 +1,4 @@
+interface:
+  display_name: "验证 SilkZH 联机插件"
+  short_description: "在隔离的丝之歌副本中验证中文多人菜单和四人、五人构建，保留可复查的证据"
+  default_prompt: "使用 $verify-silkzh 验证 SilkZH 的多人菜单和人数配置，列出证据和仍需联机实测的入口。"

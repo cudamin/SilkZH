@@ -1,0 +1,31 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Offline build against a user's own game and Silkbound 0.3.40 installation. -->
+  <PropertyGroup>
+    <GameDir Condition="'$(GameDir)' == ''">C:\GOG Games\Hollow Knight Silksong</GameDir>
+    <Managed>$(GameDir)\Hollow Knight Silksong_Data\Managed</Managed>
+    <Core>$(GameDir)\BepInEx\core</Core>
+    <TargetFramework>netstandard2.1</TargetFramework>
+    <LangVersion>14</LangVersion>
+    <Nullable>enable</Nullable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <Version>0.3.1.0</Version>
+    <AssemblyName>SSMP</AssemblyName>
+    <RootNamespace>SSMP</RootNamespace>
+    <DefineConstants>$(DefineConstants);LOCAL_ZH</DefineConstants>
+    <DefineConstants Condition="'$(Players)'=='5'">$(DefineConstants);SILK_FIVE</DefineConstants>
+    <NuGetAudit>false</NuGetAudit>
+    <NuGetLockFilePath>$(MSBuildProjectDirectory)\obj\LocalZH.lock.json</NuGetLockFilePath>
+    <DebugType>none</DebugType>
+    <OutputPath>..\..\..\build\$(Players)\</OutputPath>
+    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+  </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="SSMPServer;BossRule" />
+    <EmbeddedResource Include="Ui\Resources\Images\*.png;Ui\Resources\Images\*.dat;Resource\entity-registry.json;Resource\action-registry.json;Resource\save-data.json;Resource\string-data.json;Resource\music-data.json" />
+    <Reference Include="$(Managed)\UnityEngine*.dll;$(Managed)\TeamCherry.*.dll;..\..\Refs\refs\*.dll;$(Managed)\com.rlabrecque.steamworks.net.dll;$(Managed)\Newtonsoft.Json.dll;$(Core)\0Harmony.dll;$(Core)\BepInEx.dll;$(Core)\MonoMod*.dll;$(Core)\Mono.Cecil.dll;$(GameDir)\BepInEx\plugins\SSMP\BouncyCastle.Cryptography.dll" Exclude="$(Managed)\TeamCherry.TK2D.dll" Private="false" />
+  </ItemGroup>
+  <Target Name="ValidateLocalBuild" BeforeTargets="PrepareForBuild">
+    <Error Condition="'$(Players)'!='4' and '$(Players)'!='5'" Text="Specify -p:Players=4 or -p:Players=5" />
+    <Error Condition="!Exists('$(Managed)\Assembly-CSharp.dll')" Text="Specify -p:GameDir with your game directory" />
+  </Target>
+</Project>

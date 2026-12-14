@@ -1,0 +1,220 @@
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Reflection;
+using BepInEx;
+using GlobalEnums;
+using HarmonyLib;
+using SSMP.Game.Client;
+using SSMP.Ui;
+using SSMP.Util;
+using UnityEngine;
+using Logger = SSMP.Logging.Logger;
+using World = global::GameManager;
+
+namespace SSMP.Game;
+
+/// <summary>Join the encounter through the native entrance, then step inside its arena if needed.</summary>
+internal static class BossRally {
+    private sealed class Encounter {
+        public string Flag = "", Scene = "", Gate = "", Key = "";
+        public bool Trigger;
+        public object Entry = null!;
+    }
+
+    private sealed class Trip {
+        public Encounter Target = null!;
+        public Vector2 Origin;
+        public ushort Source;
+        public float Began;
+        public bool Requested;
+        public float NextCheck;
+    }
+
+    private static ClientManager _client = null!;
+    private static readonly Dictionary<string, Encounter> Catalog = new(StringComparer.Ordinal);
+    private static PropertyInfo _entry = null!, _flag = null!, _scene = null!;
+    private static MethodInfo _area = null!, _bounds = null!;
+    private static Trip? _outgoing, _incoming;
+    private static string? _recent;
+    private static float _until;
+
+    internal static string? SceneFor(string key) => Catalog.TryGetValue(key, out var item) ? item.Scene : null;
+
+    internal static void Install(ClientManager client) {
+        try {
+            var assembly = AppDomain.CurrentDomain.GetAssemblies().FirstOrDefault(a => a.GetName().Name == "BossRule");
+            if (assembly == null) return;
+            var catalog = assembly.GetType("BossRule.BossCatalog", true);
+            var start = assembly.GetType("BossRule.StartGate", true);
+            var presence = assembly.GetType("BossRule.Presence", true);
+            var type = assembly.GetType("BossRule.BossEntry", true);
+            _entry = AccessTools.Property(start, "Entry");
+            _flag = AccessTools.Property(type, "Flag");
+            _scene = AccessTools.Property(type, "Scene");
+            _area = AccessTools.Method(presence, "AreaColliders");
+            _bounds = AccessTools.Method(presence, "ArenaBounds");
+            var gate = AccessTools.Property(type, "Gate");
+            var area = AccessTools.Property(type, "Area");
+            var kind = AccessTools.Property(area.PropertyType, "Kind");
+            var folder = Path.GetDirectoryName(assembly.Location);
+            var path = Path.Combine(string.IsNullOrEmpty(folder) ? Path.Combine(Paths.PluginPath, "BossRule") : folder, "bosses.json");
+            var entries = (IEnumerable)AccessTools.Method(catalog, "Load").Invoke(null, new object[]{ File.ReadAllText(path) });
+            foreach (var row in entries) {
+                var target = new Encounter {
+                    Flag = (string)_flag.GetValue(row), Scene = (string)_scene.GetValue(row), Gate = (string)gate.GetValue(row),
+                    Trigger = (string)kind.GetValue(area.GetValue(row)) == "trigger", Entry = row
+                };
+                target.Key = RallyRules.Key(target.Flag, target.Scene);
+                if (target.Gate.Length > 0 && target.Scene.Length > 0 && target.Key.Length <= 64) Catalog.TryAdd(target.Key, target);
+            }
+            _client = client;
+            // Both FSM and battle starts take exactly one of these two paths, held or immediate.
+            // Merely arming a boss when walking into its room does not request a rally.
+            var patch = new Harmony("silkbound.ssmp.zh.rally");
+            foreach (var method in new[] { "ShutsOnward", "Started" })
+                patch.Patch(AccessTools.Method(start, method), prefix: new HarmonyMethod(typeof(BossRally), nameof(Trigger)));
+            BossRallyWire.Received += Receive;
+            client.DisconnectEvent += Reset;
+            MonoBehaviourUtil.Instance.OnLateUpdateEvent += Tick;
+            Logger.Info($"ZH boss rally enabled for {Catalog.Count} encounters");
+        } catch (Exception ex) {
+            Logger.Warn("Cannot install boss rally: " + ex.Message);
+        }
+    }
+
+    private static void Reset() {
+        _incoming = _outgoing = null;
+        _recent = null;
+    }
+
+    private static bool Recent(string key) => key == _recent && Time.unscaledTime < _until;
+    private static void Remember(string key) {
+        _recent = key;
+        _until = Time.unscaledTime + 12f;
+    }
+
+    private static void Trigger(object __instance) {
+        try {
+            if (!_client.RallyEnabled || _client.Players.Count == 0 || _incoming != null || _outgoing != null ||
+                _entry.GetValue(__instance) is not { } row || !HeroController.instance) return;
+            var key = RallyRules.Key((string)_flag.GetValue(row), (string)_scene.GetValue(row));
+            if (Recent(key) || !Catalog.TryGetValue(key, out var target) || target.Scene != SceneUtil.GetCurrentSceneName()) return;
+            _outgoing = new Trip { Target = target, Origin = HeroController.instance.transform.position, Began = Time.unscaledTime };
+        } catch (Exception ex) { Logger.Warn("Cannot queue boss rally: " + ex.Message); }
+    }
+
+    private static void Receive(ushort source, string key, float x, float y) {
+        if (!_client.RallyEnabled || _incoming != null || Recent(key) || !Catalog.TryGetValue(key, out var target)) return;
+        _outgoing = null;
+        Remember(key);
+        _incoming = new Trip { Target = target, Source = source, Origin = new Vector2(x, y), Began = Time.unscaledTime };
+    }
+
+    private static void Tick() {
+        if (_outgoing == null && _incoming == null) return;
+        try {
+            if (!_client.RallyEnabled) { Reset(); return; }
+            var now = Time.unscaledTime;
+            if (_outgoing is { } sent) {
+                if (sent.Target.Scene != SceneUtil.GetCurrentSceneName() || now - sent.Began > 12f) { _outgoing = null; return; }
+                if (!_client.RoomConfirmed) return;
+                _outgoing = null;
+                Remember(sent.Target.Key);
+                BossRallyWire.Send(sent.Target.Key, sent.Origin.x, sent.Origin.y);
+            }
+            if (_incoming is not { } trip || now < trip.NextCheck) return;
+            trip.NextCheck = now + .12f;
+            var gm = World.SilentInstance;
+            var hero = HeroController.instance;
+            var target = trip.Target;
+            var sender = _client.GetPlayer(trip.Source);
+            var valid = sender != null && (target.Flag.Contains(":") || PlayerData.instance == null || !PlayerData.instance.GetBool(target.Flag));
+            var ready = gm && hero && hero.gameObject.activeInHierarchy && _client.RoomConfirmed &&
+                gm.GameState == GameState.PLAYING && !gm.IsInSceneTransition && !gm.isPaused &&
+                !SceneUtil.IsNonGameplayScene(gm.sceneName) && !hero.cState.dead && !hero.controlReqlinquished &&
+                !hero.cState.transitioning && !hero.cState.hazardRespawning && PlayerTargetRegistry.LocalPlayerTargetable && hero.CanTakeControl();
+            var same = gm && gm.sceneName == target.Scene && SceneUtil.GetCurrentSceneName() == target.Scene;
+            var sourceHere = same && sender is { IsInLocalScene: true } && sender.PlayerContainer;
+            var arenas = ready && same && target.Trigger ? Areas(target) : Array.Empty<Bounds>();
+            var inside = ready && same && (target.Trigger ? Contains(arenas, hero!.transform.position) : !trip.Requested);
+            switch (RallyRules.Decide(valid, ready, same, trip.Requested, inside, sourceHere, now - trip.Began)) {
+                case RallyStep.Wait: return;
+                case RallyStep.Cancel:
+                    if (valid) UiManager.InternalChatBox.AddMessage("自动集合超时，请手动前往首领房。");
+                    _incoming = null;
+                    return;
+                case RallyStep.EnterRoom:
+                    trip.Requested = true;
+                    UiManager.InternalChatBox.AddMessage($"{sender!.Username} 触发了首领战，正在前往首领房。");
+                    gm!.BeginSceneTransition(new World.SceneLoadInfo { SceneName = target.Scene, EntryGateName = target.Gate });
+                    return;
+                case RallyStep.Position:
+                    if (target.Trigger && arenas.Length == 0 && now - trip.Began < 4f) return;
+                    Vector2 peer = sender!.PlayerContainer!.transform.position;
+                    if (!TryLand(hero!, peer, trip.Origin, arenas, out var point)) {
+                        // The entrance itself already counts for room-wide encounters.
+                        if (target.Trigger) return;
+                        break;
+                    }
+                    var body = hero!.GetComponent<Rigidbody2D>();
+                    if (body) { body.linearVelocity = Vector2.zero; body.position = point; }
+                    hero.transform.position = new Vector3(point.x, point.y, hero.transform.position.z);
+                    if (GameCameras.instance && GameCameras.instance.cameraController)
+                        GameCameras.instance.cameraController.PositionToHeroInstant(true);
+                    UiManager.InternalChatBox.AddMessage("已在首领战区域集合。");
+                    break;
+            }
+            Remember(target.Key);
+            _incoming = null;
+        } catch (Exception ex) {
+            Reset();
+            Logger.Warn("Boss rally cancelled: " + ex.Message);
+        }
+    }
+
+    private static Bounds[] Areas(Encounter target) =>
+        ((List<Collider2D>)_area.Invoke(null, new[] { target.Entry })).Where(c => c)
+            .Select(c => (Bounds)_bounds.Invoke(null, new object[] { c })).ToArray();
+
+    private static bool Contains(Bounds[] areas, Vector2 point) => areas.Any(b =>
+        point.x > b.min.x && point.x < b.max.x && point.y > b.min.y && point.y < b.max.y);
+
+    // Only positions verified against this player's own scenery can become a destination.
+    // Use the current player first, then their starting point and nearby arena floor.
+    internal static bool TryLand(HeroController hero, Vector2 peer, Vector2 start, Bounds[] areas, out Vector2 point) {
+        point = default;
+        if (!hero.TryGetComponent<Collider2D>(out var box) || !box.enabled) return false;
+        var bounds = box.bounds;
+        return FindFloor(bounds, hero.transform.position, peer, start, areas, out point);
+    }
+
+    internal static bool FindFloor(Bounds body, Vector2 hero, Vector2 peer, Vector2 start, Bounds[] areas, out Vector2 point) {
+        point = default;
+        var terrain = LayerMask.GetMask("Terrain");
+        if (terrain == 0 || body.size.x <= 0f || body.size.y <= 0f) return false;
+        var centers = new List<Vector2> { peer };
+        if ((peer - start).sqrMagnitude < 144f) centers.Add(start);
+        foreach (var area in areas) centers.Add(area.center);
+        var offset = (Vector2)body.center - hero;
+        foreach (var origin in centers) {
+            foreach (var dx in new[]{ 1.1f, -1.1f, 0f, 2.1f, -2.1f, 3.5f, -3.5f }) {
+                var top = origin + offset + new Vector2(dx, .8f);
+                var floor = Physics2D.Raycast(top, Vector2.down, 12f, terrain);
+                if (!floor.collider || floor.collider.isTrigger || floor.normal.y < .6f) continue;
+                var center = floor.point + Vector2.up * (body.extents.y + .07f);
+                var destination = center - offset;
+                if (areas.Length > 0 && !Contains(areas, destination)) continue;
+                var size = (Vector2)body.size * .96f;
+                if (Physics2D.OverlapBox(center, size, 0f, terrain)) continue;
+                if (Physics2D.OverlapBoxAll(center, size + Vector2.up * .3f, 0f)
+                    .Any(hit => hit.GetComponentInParent<DamageHero>() || hit.GetComponentInParent<TransitionPoint>())) continue;
+                point = destination;
+                return true;
+            }
+        }
+        return false;
+    }
+}

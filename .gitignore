@@ -1,0 +1,57 @@
+# Local game installations, junctions, build products and upstream snapshots
+/run
+/steam-ref
+/original/
+/baseline-*/
+/backup-*/
+/build/
+/steam-build/
+/release/
+/release-*/
+/src/Refs/refs/
+**/bin/
+**/obj/
+**/TestResults/
+**/BepInEx/
+**/Hollow Knight Silksong_Data/
+*.dll
+*.exe
+*.pdb
+*.zip
+*.7z
+*.unity3d
+
+# Local verification, analysis and editor output
+/artifacts/
+/*.diff
+/*.rea.json
+/*-doctor.json
+/*预览.png
+*.log
+*.trx
+__pycache__/
+*.pyc
+.vs/
+.idea/
+.vscode/
+.venv/
+*.user
+*.local.md
+LocalBuildProperties.props
+
+# Private settings, network identities, keys and player saves
+.env
+.env.*
+*.pem
+*.key
+*.pfx
+*.cer
+*.p12
+*.modsav
+*.bak*
+user*.dat
+modsettings.json
+authorized.json
+banned.json
+whitelist.json
+LocalMenuTest/
