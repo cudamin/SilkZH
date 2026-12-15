@@ -1,13 +1,12 @@
-param([string[]]$VerifiedRuns)
+param([string[]]$VerifiedRuns,[string]$Out='release-v3-coop',[string]$Label='v3')
 $ErrorActionPreference='Stop'
 Add-Type -AssemblyName System.IO.Compression,System.IO.Compression.FileSystem
 $root=$PSScriptRoot
 $g='C:\GOG Games\Hollow Knight Silksong'
-$out=Join-Path $root 'release-v3'
+$out=Join-Path $root $Out
 $verified=@{}
 if ($VerifiedRuns) {
     # Package the actual DLLs retained by the paired --keep-plugin runs.
-    $out=Join-Path $root 'release-v3-coop'
     if ($VerifiedRuns.Count -ne 4) {throw 'Supply a probe and a menu evidence directory for each player count'}
     foreach ($run in $VerifiedRuns) {
         if ($run -notmatch '^\d{8}-\d{6}-(probe|menu)-[45]p-[0-9a-f]{6}$') {throw "Invalid run: $run"}
@@ -30,10 +29,10 @@ if ($VerifiedRuns) {
 if (!(Test-Path -LiteralPath $out)) { [void][IO.Directory]::CreateDirectory($out) }
 $src=Join-Path $root 'src'
 $sourceZip=Join-Path $out 'Source-ZH.zip'
-$changed=@('2026-12-14 to 2026-12-15 | Silkbound ZH Enhanced v3 | SSMP 80da5b5')
+$changed=@("2026-12-14 to 2026-12-15 | Silkbound ZH Enhanced $Label | SSMP 80da5b5")
 $sums=@()
 if ((Get-Item -LiteralPath $out).Attributes.HasFlag([IO.FileAttributes]::ReparsePoint)) {throw 'Unexpected release location'}
-foreach ($name in @('Source-ZH.zip','Silkbound-0.3.40-ZH-v3-4P.zip','Silkbound-0.3.40-ZH-v3-5P.zip')) {
+foreach ($name in @('Source-ZH.zip',"Silkbound-0.3.40-ZH-$Label-4P.zip","Silkbound-0.3.40-ZH-$Label-5P.zip")) {
     if (Test-Path -LiteralPath (Join-Path $out $name)) { throw 'Keep previous archives. Use a new release directory.' }
 }
 function Add-ZhFile($archive,$file,$relative) {
@@ -81,11 +80,11 @@ foreach($n in 5,4) {
     $version=Join-Path $out "VERSION-$n.txt"
     $dll=Join-Path $root "steam-build\$n\SSMP.dll"
     if ($VerifiedRuns) {$dll=Join-Path $verified["$n-probe"].Folder 'SSMP.dll'}
-    [IO.File]::WriteAllText($version,"SilksongCoop 0.3.40`r`nSilkbound Simplified Chinese Enhanced v3, $n players including host`r`nSilkboundZH 3.0-$n, Steam build 33404`r`nBossRule 0.3.40 / SSMP source 80da5b5`r`nBuilt 2026-12-15`r`n",[Text.Encoding]::UTF8)
+    [IO.File]::WriteAllText($version,"SilksongCoop 0.3.40`r`nSilkbound Simplified Chinese Enhanced $Label, $n players including host`r`nSilkboundZH 3.0-$n, Steam build 33404`r`nBossRule 0.3.40 / SSMP source 80da5b5`r`nBuilt 2026-12-15`r`n",[Text.Encoding]::UTF8)
     $doc=[string]([char]0x4f7f)+[char]0x7528+[char]0x8bf4+[char]0x660e+'.txt'
     $readme=Join-Path $out "README-$n.txt"
     [IO.File]::WriteAllText($readme,[IO.File]::ReadAllText("$root\$doc").Replace('{N}',[string]$n).Replace("`r`n","`n").Replace("`n","`r`n"),[Text.Encoding]::UTF8)
-    $file=Join-Path $out "Silkbound-0.3.40-ZH-v3-${n}P.zip"
+    $file=Join-Path $out "Silkbound-0.3.40-ZH-$Label-${n}P.zip"
     $z=[IO.Compression.ZipFile]::Open($file,[IO.Compression.ZipArchiveMode]::Create)
     try {
         foreach ($item in $files) {Add-ZhFile $z "$g\$item" $item}
