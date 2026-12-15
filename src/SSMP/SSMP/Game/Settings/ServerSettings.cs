@@ -340,7 +340,7 @@ public class ServerSettings : IServerSettings, IEquatable<ServerSettings> {
             field = value;
             ChangeEvent?.Invoke(nameof(BossHealthPerPlayer));
         }
-    } = 50;
+    } = CoopLimit.Total == 5 ? (byte) 75 : (byte) 50;
 
     /// <inheritdoc />
     [SettingAlias("bosshpfixed")]
@@ -364,7 +364,7 @@ public class ServerSettings : IServerSettings, IEquatable<ServerSettings> {
             field = value;
             ChangeEvent?.Invoke(nameof(BossWaitRule));
         }
-    } = CoopLimit.Total != 5;
+    } = true;
 
     /// <inheritdoc />
     [SettingAlias("rebind")]
@@ -423,7 +423,7 @@ public class ServerSettings : IServerSettings, IEquatable<ServerSettings> {
             field = value;
             ChangeEvent?.Invoke(nameof(RallyAtBoss));
         }
-    } = CoopLimit.Total != 5;
+    } = true;
 
     // Append only: ServerSettingsUpdate serializes public properties in declaration order.
     [SettingAlias("bossconfirm")]

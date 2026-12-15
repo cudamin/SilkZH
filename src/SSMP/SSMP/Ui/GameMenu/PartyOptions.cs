@@ -24,10 +24,8 @@ internal sealed class PartyOptions {
         _rules = rules;
         void Personal(string key, string[] names, int current, Action<int> change) =>
             view.AddChoice(key, names, current, i => { change(i); settings.Save(); });
-        Personal("Party Panel", ["自动", "完整", "隐藏"], settings.PartyPanel, i => settings.PartyPanel = (byte)i);
         Personal("Party Fade", ["动态淡化", "仅重叠时", "不淡化"], settings.PartyFade, i => settings.PartyFade = (byte)i);
         Personal("Party Effects", ["简化", "完整", "极简"], settings.PartyEffects, i => settings.PartyEffects = (byte)i);
-        Personal("Party Signals", ["关", "开"], settings.PartySignals ? 1 : 0, i => settings.PartySignals = i == 1);
 
         GameObject Option(string key, string[] names, Action<int> change) => rules.AddChoice(key, names, 0, i => {
             change(i);

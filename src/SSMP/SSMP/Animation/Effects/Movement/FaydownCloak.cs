@@ -1,4 +1,5 @@
 using SSMP.Animation.Effects.Tools;
+using SSMP.Game.Client.Skin;
 using SSMP.Internals;
 using SSMP.Util;
 using UnityEngine;
@@ -33,17 +34,14 @@ internal class FaydownCloak : DamageAnimationEffect {
             effect = EffectUtils.SpawnGlobalPoolObject(localEffect, effects.transform, 0, true);
             if (effect == null) return;
             effect.name = JumpEffectName;
-
-            // Remove components from newly created object
-            effect.DestroyGameObjectInChildren("haze flash");
-            effect.DestroyGameObjectInChildren("jump_double_glow");
-            effect.DestroyComponent<Animator>();
-            effect.SetActiveChildren(true);
         }
 
         // Refresh effect
         effect.SetActive(false);
         effect.SetActive(true);
+
+        // Match the feather burst to the player's assigned party outfit.
+        WingPaint.Assign(effect, playerObject);
 
         // Play sawtooth circlet if appropriate
         if (effectInfo is [1]) {

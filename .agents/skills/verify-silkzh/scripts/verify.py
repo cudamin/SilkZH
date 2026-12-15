@@ -157,7 +157,15 @@ def run(args, proof, scratch, report):
     if args.mode == 'menu':
         (game / '.silkzh-journey').touch()
     with exclusive_runtime():
-        drive(args, game, proof, report)
+        restart = args.mode == 'menu' and args.players == 5
+        if restart:
+            first = proof / 'first-launch'
+            first.mkdir()
+            report['firstLaunch'] = {}
+            drive(args, game, first, report['firstLaunch'])
+            check_idle()
+            (game / '.silkzh-journey').write_text('restart', encoding='utf-8')
+        drive(args, game, proof, report, restart)
     if args.keep_plugin:
         # Keep only our own tested plugin in this run's local, ignored evidence directory.
         if sha(dll) != report['dll'] or sha(target) != report['dll']:
@@ -167,7 +175,7 @@ def run(args, proof, scratch, report):
             raise RuntimeError('Retained plugin differs from tested plugin')
 
 
-def drive(args, game, proof, report):
+def drive(args, game, proof, report, restart=False):
     before = save_state()
     exe = game / (GAME + '.exe')
     command = [str(exe), '-batchmode', '-force-d3d11', '-nosound', '-logFile', 'runtime.log']
@@ -185,9 +193,10 @@ def drive(args, game, proof, report):
         report['savesUnchanged'] = before == save_state()
         for name in ('BepInEx/LogOutput.log', 'runtime.log', 'probe-results.txt', 'menu-journey.txt',
                      'native-title.png', 'multiplayer.png', 'host.png', 'party-view.png', 'room-rules.png',
-                     'party-sample.png', 'waiting-room-3.png', 'waiting-room-full.png', 'outfit-sample.png'):
+                     'dps-sample.png', 'party-sample.png', 'waiting-room-3.png', 'waiting-room-full.png', 'outfit-sample.png'):
             if (game / name).exists():
-                shutil.copy2(game / name, proof)
+                # Keep LocalMenuTest for a restart, never the preceding run's evidence.
+                shutil.move(game / name, proof / Path(name).name)
     if not report['savesUnchanged'] or report['exit']:
         raise RuntimeError('Check the game exit code, save comparison and logs')
     log = (proof / 'LogOutput.log').read_text(encoding='utf-8-sig')
@@ -195,18 +204,23 @@ def drive(args, game, proof, report):
         if marker not in log:
             raise RuntimeError(f'Missing loader evidence: {marker}')
     pictures = ('native-title', 'multiplayer', 'host', 'party-view', 'room-rules',
-                'waiting-room-3', 'waiting-room-full') if args.mode == 'menu' else ('party-sample', 'outfit-sample')
+                'waiting-room-3', 'waiting-room-full') if args.mode == 'menu' else ('dps-sample', 'outfit-sample', 'party-sample')
     for picture in pictures:
         screenshot = proof / f'{picture}.png'
         if not screenshot.is_file() or screenshot.stat().st_size < 1024:
             raise RuntimeError(f'Missing screenshot: {screenshot.name}')
     if args.mode == 'menu':
         events = (proof / 'menu-journey.txt').read_text(encoding='utf-8-sig').splitlines()
-        pages = ['Multiplayer', 'Party View', 'Multiplayer', 'Host a Game', 'Room Rules', 'Host a Game',
+        pages = ['Multiplayer', 'Party View', 'Multiplayer', 'Party View', 'Multiplayer', 'Host a Game', 'Room Rules', 'Host a Game',
                  'Multiplayer', 'Join a Game', 'Join by IP', 'Join a Game', 'Multiplayer']
         expected = [f'READY StartMultiplayerButton players={args.players}']
+        effect_checks = iter(('PASS Party Effects full and no retired controls', 'PASS Party Effects reopened'))
         for page in pages:
             expected.extend(['ACTION submit ', f'VIEW {page} -> '])
+            if page == 'Party View':
+                expected.append(next(effect_checks))
+            if page == 'Room Rules' and args.players == 5:
+                expected.append('PASS preset B after restart then A' if restart else 'PASS preset A to B')
         expected.extend([
             'MMS offline responses=',
             'PASS automatic outfit note and navigation',
@@ -214,38 +228,59 @@ def drive(args, game, proof, report):
             f'VIEW Waiting Room fixture -> {args.players} players',
             'PASS menu-navigation'
         ])
-        if len(events) != len(expected) or not all(line.startswith(prefix) for line, prefix in zip(events, expected)):
+        if len(events) != len(expected) or not all(line.startswith(prefix) if prefix.endswith((' ', '='))
+                                                  else line == prefix for line, prefix in zip(events, expected)):
             raise RuntimeError('Incomplete menu evidence: check menu-journey.txt')
         settings = json.loads((game / 'LocalMenuTest/modsettings.json').read_text(encoding='utf-8-sig'))
         report['dressColor'] = settings.get('DressColor')
         if report['dressColor'] != 0:
             raise RuntimeError('Menu changed the legacy colour preference')
-        report['partyPanel'] = settings.get('PartyPanel')
-        if report['partyPanel'] != 1:
-            raise RuntimeError('Party panel choice was not saved')
-        if args.players == 5:
-            rules = settings['FivePlayerRules']
-            expected_rules = dict(BossHealthFixed=0, BossHealthPerPlayer=50, RebindsPerFight=2, RebindEnabled=True,
-                                  DoubleMobHealth=False, RallyAtBoss=False, BossWaitRule=False, AlwaysShowMapIcons=True,
-                                  ConfirmRally=False, DynamicDifficulty=False, KeepLadders=True)
-            if any(rules.get(k) != v for k, v in expected_rules.items()):
-                raise RuntimeError('Free exploration rules were not restored and saved')
-            report['preset'] = 'B'
+        report['partyEffects'] = settings.get('PartyEffects')
+        if report['partyEffects'] != 1:
+            raise RuntimeError('Full party effects were not saved')
+        five = args.players == 5
+        rules = settings['FivePlayerRules' if five else 'ServerSettings']
+        preset = ('A' if restart else 'B') if five else 'classic'
+        expected_rules = dict(BossHealthFixed=0, BossHealthPerPlayer=75 if preset == 'A' else 50,
+                              RebindsPerFight=2 if five else 1, RebindEnabled=True, DoubleMobHealth=False,
+                              RallyAtBoss=preset != 'B', BossWaitRule=preset != 'B', AlwaysShowMapIcons=True,
+                              ConfirmRally=False, DynamicDifficulty=False, KeepLadders=True)
+        for key, value in expected_rules.items():
+            if rules.get(key) != value:
+                raise RuntimeError(f'Incorrect saved {preset} rule {key}: {rules.get(key)}')
+        report['preset'] = preset
     else:
         checks = (proof / 'probe-results.txt').read_text(encoding='utf-8-sig').splitlines()
+        if not checks or checks[-1] != 'ALL PROBES PASSED' or any(s.startswith('FAIL ') for s in checks):
+            raise RuntimeError('Probe failed or incomplete: check probe-results.txt')
         for marker in ('PASS isolated configuration', 'PASS GameStyleMenu', f'PASS room roster {args.players}',
                        'PASS optional boss scaling hook', 'PASS temporary step hook', 'PASS timed passage hook',
+                       'PASS rendered geometry Self Arrow', 'PASS native quick map hook',
+                       'PASS map usernames above peer icons', 'PASS retired party overlays absent', 'PASS remove guide',
                        'PASS party status notice roundtrip', 'PASS party signal notice roundtrip',
-                       'PASS party status masks and rescue hint', 'PASS party signal wheel labels',
+                       'PASS rescue prompt', 'PASS room rule updates apply without chat',
+                       f'PASS isolated host profile {args.players}P', f'PASS addon compatibility 3.1-{args.players}',
+                       *(('PASS Boss HP default x4', 'PASS Boss HP scheme B x3') if args.players == 5
+                         else ('PASS Boss HP default x2.5',)),
                        'PASS boss invitation sequence and rank', 'PASS party rules network roundtrip',
-                       'PASS free exploration B defaults' if args.players == 5 else 'PASS classic 4P defaults',
+                       'PASS scheme A five-player defaults' if args.players == 5 else 'PASS classic 4P defaults',
+                       'PASS boss DPS start hook', 'PASS boss DPS outcome hook', 'PASS boss DPS begin roundtrip',
+                       'PASS boss DPS report roundtrip', 'PASS boss DPS result roundtrip', 'PASS boss DPS body matching',
+                       'PASS boss DPS settlement lines', 'PASS boss DPS panel layout',
+                       'PASS boss DPS queued finals', 'PASS boss DPS full roster wipe',
+                       'PASS local double jump spawn hook', 'PASS five pooled wing designs',
                        'PASS outfit login roundtrip', 'PASS reliable outfit arrival roundtrip',
                        'PASS assigned outfit in waiting room', 'PASS pooled mask reassigned',
                        'PASS independent masks on shared atlas', 'PASS restore original face and renderer',
-                       *(f'PASS unique mask {i} {name}' for i, name in enumerate(('霜冠', '绯印', '青藤', '流焰', '星月'), 248)),
-                       'ALL PROBES PASSED'):
+                       *(f'PASS unique mask {i} {name}' for i, name in enumerate(('霜冠', '绯印', '青藤', '流焰', '星月'), 248))):
             if marker not in checks:
                 raise RuntimeError(f'Missing probe evidence: {marker}')
+        if any(s.startswith('NOTE wing probe uses the loaded double jump prefab ') for s in checks) and 'PASS restore vanilla wings' in checks:
+            report['wingSource'] = 'prefab'
+        elif any(s.startswith('NOTE wing probe uses a synthetic particle fixture.') for s in checks) and 'PASS restore fixture wing material' in checks:
+            report['wingSource'] = 'fixture'
+        else:
+            raise RuntimeError('Missing or inconsistent wing material restoration evidence')
         report['probeChecks'] = sum(s.startswith('PASS ') for s in checks)
 
 

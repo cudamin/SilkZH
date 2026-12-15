@@ -36,98 +36,67 @@ public class MapIconRuleTests {
     }
 
     [Theory]
-    [InlineData(0f, 17.5f, 0f, .5f)]
-    [InlineData(-17.5f, 0f, -.5f, 0f)]
-    [InlineData(30f, -40f, .6f, -.8f)]
-    [InlineData(0f, -500f, 0f, -1f)]
-    [InlineData(float.NaN, 5f, 0f, 0f)]
-    public void Radar_is_north_up_and_keeps_distant_peers_on_the_rim(float dx, float dy, float x, float y) {
-        var point = MapIconRule.RadarPoint(3, dx, dy);
-        Assert.Equal(x, point.X, 4);
-        Assert.Equal(y, point.Y, 4);
-    }
-
-    [Fact]
-    public void Players_at_the_same_point_keep_the_centre_clear() {
-        var point = MapIconRule.RadarPoint(1, 0, 0);
-        Assert.NotEqual(point, MapIconRule.RadarPoint(2, 0, 0));
-        Assert.True(point.X * point.X + point.Y * point.Y > 0.04f);
-    }
-
-    [Fact]
-    public void Map_shows_full_names_and_radar_shortens_only_long_names() {
-        const string name = "甲乙丙丁戊己庚辛壬癸";
-        Assert.Equal("#3 小黄蜂", MapIconRule.Label(3, "小黄蜂", true));
-        Assert.Equal("#4 甲乙丙丁戊己…", MapIconRule.Label(4, name, true));
-        Assert.Equal("#4 " + name, MapIconRule.Label(4, name, false));
+    [InlineData(0f, 0f, true)]
+    [InlineData(-1000f, 0f, true)]
+    [InlineData(0f, -1000f, true)]
+    [InlineData(-1000f, -1000f, false)]
+    [InlineData(float.NaN, 3f, false)]
+    [InlineData(3f, float.NaN, false)]
+    [InlineData(float.NegativeInfinity, 3f, false)]
+    [InlineData(3f, float.PositiveInfinity, false)]
+    public void Only_finite_positions_other_than_the_native_missing_room_marker_are_valid(float x, float y, bool valid) {
+        Assert.Equal(valid, MapIconRule.ValidPosition(x, y));
     }
 
     [Theory]
-    [InlineData(0f, 0f)]
-    [InlineData(0f, 2f)]
-    [InlineData(40f, -50f)]
-    [InlineData(-26f, 0f)]
-    public void Crowded_radar_numbers_clear_each_other_and_the_centre(float dx, float dy) {
-        var placed = new List<(float X, float Y)>();
-        foreach (ushort id in new ushort[] { 1, 6, 11, 16 }) {
-            var p = MapIconRule.PlaceRadar(id, dx, dy, placed);
-            Assert.InRange(p.X * p.X + p.Y * p.Y, 18 * 18, 66.01f * 66.01f);
-            for (var j = 0; j < placed.Count - 1; j++) {
-                var q = placed[j];
-                Assert.True((p.X - q.X) * (p.X - q.X) + (p.Y - q.Y) * (p.Y - q.Y) >= 21 * 21);
-            }
-        }
-        placed.Clear();
-        Assert.Equal((0f, -33f), MapIconRule.PlaceRadar(2, 0f, -17.5f, placed));
-    }
-
-    [Fact]
-    public void A_nearby_peer_due_north_stays_directly_above_the_centre() {
-        var point = MapIconRule.PlaceRadar(1, 0, 2, new());
-        Assert.Equal(0f, point.X, 4);
-        Assert.True(point.Y >= 18f);
-    }
-
-    [Fact]
-    public void Moving_across_the_hero_at_touching_distance_switches_sides() {
-        var left = MapIconRule.PlaceRadar(2, -.25f, 0, new());
-        var right = MapIconRule.PlaceRadar(2, .25f, 0, new());
-        Assert.True(left.X < 0 && right.X > 0, $"Left {left}, right {right}");
-    }
-
-    [Fact]
-    public void Nearby_teammates_in_one_direction_stay_on_that_side_of_the_radar() {
-        var placed = new List<(float X, float Y)>();
-        for (var degrees = 0; degrees < 360; degrees++) {
-            placed.Clear();
-            var dx = MathF.Cos(degrees * MathF.PI / 180);
-            var dy = MathF.Sin(degrees * MathF.PI / 180);
-            for (ushort id = 1; id <= 4; id++) {
-                var p = MapIconRule.PlaceRadar(id, dx * id, dy * id, placed);
-                Assert.True(p.X * dx + p.Y * dy > 0, $"Peer #{id} at {degrees}° displayed at {p}");
-            }
-        }
-    }
-
-    [Fact]
-    public void Map_labels_created_at_different_zoom_levels_do_not_overlap() {
+    [InlineData(.004f)]
+    [InlineData(.0075f)]
+    [InlineData(.018f)]
+    public void Four_full_length_names_stack_above_one_point_and_keep_their_centres(float zoom) {
         var placed = new List<MapIconRule.LabelBox>();
-        MapIconRule.PlaceLabel(1, 0, 0, 870 * .018f, 56 * .018f, 36 * .018f, placed);
-        MapIconRule.PlaceLabel(2, 8, .8f, 870 * .004f, 56 * .004f, 36 * .004f, placed);
+        const float center = -2f;
+        var width = (20 * 36 + 12) * zoom;
+        var height = 56 * zoom;
+        var gap = 8 * zoom;
+        for (var i = 0; i < 4; i++) {
+            var bottom = MapIconRule.PlaceLabel(center, 1f, width, height, gap, placed);
+            Assert.Equal(1f + i * (height + gap), bottom, 4);
+            Assert.Equal(bottom, placed[i].Bottom);
+            Assert.Equal(center, (placed[i].Left + placed[i].Right) * .5f, 4);
+            Assert.Equal(width, placed[i].Right - placed[i].Left, 4);
+            for (var j = 0; j < i; j++) Assert.False(placed[i].Overlaps(placed[j]));
+        }
+    }
+
+    [Fact]
+    public void Long_name_rechecks_neighbouring_heads_and_labels_after_each_rise() {
+        var placed = new List<MapIconRule.LabelBox> {
+            new(-1, 5, 2, 2),    // Upper head, visited before the lower obstacles
+            new(-5, 3, 10, 1),   // Existing name
+            new(8, 0, 1, 2),     // Head under the right end of the new name
+            new(11, 0, 1, 20)    // Outside its horizontal range
+        };
+        var bottom = MapIconRule.PlaceLabel(0, 1, 20, 1, 1, placed);
+        Assert.Equal(8f, bottom);
+        Assert.Equal(5, placed.Count);
+        for (var i = 0; i < 4; i++) Assert.False(placed[^1].Overlaps(placed[i]));
+    }
+
+    [Fact]
+    public void Mixed_zoom_uses_actual_world_bounds_for_both_names() {
+        var placed = new List<MapIconRule.LabelBox>();
+        MapIconRule.PlaceLabel(0, 0, 732 * .018f, 56 * .018f, .1f, placed);
+        var bottom = MapIconRule.PlaceLabel(7f, .8f, 732 * .004f, 56 * .004f, .02f, placed);
+        Assert.Equal(placed[0].Top + .02f, bottom);
         Assert.False(placed[0].Overlaps(placed[1]));
     }
 
-    [Theory]
-    [InlineData(0f, 0f, .0075f)]
-    [InlineData(28f, -46f, .018f)]
-    [InlineData(128f, 12f, .004f)]
-    public void Full_length_map_labels_avoid_neighbours_even_when_IDs_share_a_quadrant(float dx, float dy, float zoom) {
-        var placed = new List<MapIconRule.LabelBox>();
-        for (ushort id = 1; id < 17; id += 4) {
-            var n = placed.Count;
-            MapIconRule.PlaceLabel(id, n * dx * zoom, n * dy * zoom, (870 - n * 130) * zoom, 56 * zoom, 36 * zoom, placed);
-            for (var j = 0; j < n; j++) Assert.False(placed[n].Overlaps(placed[j]));
-        }
+    [Fact]
+    public void Touching_bounds_need_no_extra_row_and_zero_gap_still_clears_a_head() {
+        var placed = new List<MapIconRule.LabelBox> { new(-1, -1, 2, 2) };
+        Assert.Equal(0f, MapIconRule.PlaceLabel(2, 0, 2, 1, .5f, placed));
+        Assert.Equal(1f, MapIconRule.PlaceLabel(0, 0, 2, 1, 0, placed));
+        Assert.False(placed[0].Overlaps(placed[2]));
     }
 
     [Fact]

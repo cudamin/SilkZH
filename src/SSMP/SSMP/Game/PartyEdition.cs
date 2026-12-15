@@ -4,11 +4,11 @@ using SSMP.Api.Server;
 
 namespace SSMP.Game;
 
-// 3.0 retains the 2.1 outfit IDs and adds new server settings and addon messages.
-// The build size is part of compatibility. Save data is unchanged.
+// 3.1 adds boss DPS reports. All networked channels and the package's VERSION.txt
+// use this build-specific revision, independently of the release version.
 internal static class PartyEdition {
     public const string Key = "SilkboundZH";
-    public const string Revision = CoopLimit.Total == 5 ? "3.0-5" : "3.0-4";
+    public const string Revision = CoopLimit.Total == 5 ? "3.1-5" : "3.1-4";
 
     public static void Register() {
         Channel(Key, (addon, api) => {
@@ -17,6 +17,7 @@ internal static class PartyEdition {
         }, BossRallyWire.RegisterServer);
         Channel("SilkZH.Status", PartyStatusWire.RegisterClient, PartyStatusWire.RegisterServer);
         Channel("SilkZH.Signal", SignalWire.RegisterClient, SignalWire.RegisterServer);
+        Channel("SilkZH.Dps", BossDpsWire.RegisterClient, BossDpsWire.RegisterServer);
     }
 
     // SSMP permits a single typed sender and receiver per addon.

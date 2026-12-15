@@ -20,7 +20,7 @@ namespace SSMP.Game;
 /// <summary>Join the encounter through the native entrance, then step inside its arena if needed.</summary>
 internal static class BossRally {
     private sealed class Encounter {
-        public string Flag = "", Scene = "", Gate = "", Key = "";
+        public string Flag = "", Scene = "", Gate = "", Key = "", Boss = "";
         public bool Trigger;
         public object Entry = null!;
     }
@@ -40,6 +40,7 @@ internal static class BossRally {
 
     private static ClientManager _client = null!;
     private static readonly Dictionary<string, Encounter> Catalog = new(StringComparer.Ordinal);
+    private static readonly Dictionary<string, string> BossesByScene = new(StringComparer.Ordinal);
     private static PropertyInfo _entry = null!, _flag = null!, _scene = null!;
     private static MethodInfo _area = null!, _bounds = null!;
     private static Trip? _outgoing, _incoming;
@@ -49,6 +50,9 @@ internal static class BossRally {
     private static float _until;
 
     internal static string? SceneFor(string key) => Catalog.TryGetValue(key, out var item) ? item.Scene : null;
+    internal static string? BossFor(string scene, string flag) =>
+        Catalog.TryGetValue(RallyRules.Key(flag, scene), out var item) ? item.Boss : null;
+    internal static string? BossesIn(string scene) => BossesByScene.TryGetValue(scene, out var boss) ? boss : null;
 
     internal static void Install(ClientManager client) {
         try {
@@ -61,6 +65,7 @@ internal static class BossRally {
             _entry = AccessTools.Property(start, "Entry");
             _flag = AccessTools.Property(type, "Flag");
             _scene = AccessTools.Property(type, "Scene");
+            var boss = AccessTools.Property(type, "Boss");
             _area = AccessTools.Method(presence, "AreaColliders");
             _bounds = AccessTools.Method(presence, "ArenaBounds");
             var gate = AccessTools.Property(type, "Gate");
@@ -72,10 +77,14 @@ internal static class BossRally {
             foreach (var row in entries) {
                 var target = new Encounter {
                     Flag = (string)_flag.GetValue(row), Scene = (string)_scene.GetValue(row), Gate = (string)gate.GetValue(row),
+                    Boss = boss != null ? (string?)boss.GetValue(row) ?? "" : "",
                     Trigger = (string)kind.GetValue(area.GetValue(row)) == "trigger", Entry = row
                 };
                 target.Key = RallyRules.Key(target.Flag, target.Scene);
-                if (target.Gate.Length > 0 && target.Scene.Length > 0 && target.Key.Length <= 64) Catalog.TryAdd(target.Key, target);
+                if (target.Gate.Length == 0 || target.Scene.Length == 0 || target.Key.Length > 64 ||
+                    !Catalog.TryAdd(target.Key, target) || target.Boss.Length == 0) continue;
+                BossesByScene[target.Scene] = BossesByScene.TryGetValue(target.Scene, out var existing)
+                    ? existing + "|" + target.Boss : target.Boss;
             }
             _client = client;
             // Both FSM and battle starts take exactly one of these two paths, held or immediate.

@@ -45,9 +45,10 @@ internal class MapManager : IMapManager {
     private bool _lastSentMapIcon;
 
     /// <summary>
-    /// Whether we should display the map icons. True if the map is opened, false otherwise.
+    /// The native map which opened, shared by the quick and world views.
     /// </summary>
-    private bool _displayingIcons;
+    private GameMap? _openMap;
+    private readonly List<MapIconRule.LabelBox> _mapLayout = new(9);
 
     private readonly Dictionary<ushort, ClientPlayerData> _players;
     private readonly PartyGuide _guide = new();
@@ -107,8 +108,7 @@ internal class MapManager : IMapManager {
 
     public void OnSceneChanged() {
         _guide.Hide();
-        _displayingIcons = false;
-        UpdateMapIconsActive();
+        HideMapIcons();
         _nextBroadcast = _nextMapDraw = 0f;
         _repeatPositionAt = 0f;
     }
@@ -120,7 +120,7 @@ internal class MapManager : IMapManager {
             _guide.Hide();
             return;
         }
-        if (_displayingIcons && gm.gameMap && gm.gameMap.gameObject.activeInHierarchy && Time.unscaledTime >= _nextMapDraw) {
+        if (_openMap && _openMap!.gameObject.activeInHierarchy && Time.unscaledTime >= _nextMapDraw) {
             _nextMapDraw = Time.unscaledTime + .1f;
             UpdateMapIconsActive();
         }
@@ -129,7 +129,7 @@ internal class MapManager : IMapManager {
             _guide.Hide();
             return;
         }
-        _guide.Update(hero, _serverSettings.DisplayNames, IconsAllowed, _players);
+        _guide.Update(hero, _serverSettings.DisplayNames);
     }
 
     /// <summary>
@@ -141,8 +141,7 @@ internal class MapManager : IMapManager {
             !global::GameManager.instance || global::GameManager.instance.IsInSceneTransition) {
             return;
         }
-        // Map projection walks scene names. Use 5 Hz while exploring, leaving the
-        // same-scene hero and radar independent of this cross-room stream.
+        // Map projection walks scene names. Send at most five positions per second.
         var now = Time.unscaledTime;
         _nextBroadcast = now + .2f;
     
@@ -196,9 +195,8 @@ internal class MapManager : IMapManager {
     /// </summary>
     /// <param name="mapPosition">A Vector2 representing the map position or the zero vector if the map position could
     /// not be found.</param>
-    /// <param name="target">Optional same-scene teammate, otherwise the local hero.</param>
     /// <returns>True if the map position could be found; false otherwise.</returns>
-    private bool TryGetMapPosition(out Vector2 mapPosition, Transform? target = null) {
+    private bool TryGetMapPosition(out Vector2 mapPosition) {
         // Set the default value for the map position
         mapPosition = Vector2.zero;
 
@@ -230,6 +228,12 @@ internal class MapManager : IMapManager {
             mapZone = gameMap.currentSceneMapZone;
         }
 
+        // Mirror the native compass mapping for scenes that share another room's map.
+        var mappedName = gameMap.gm ? gameMap.GetSceneName(sceneName) : sceneName;
+        if (mappedName != sceneName) {
+            sceneName = mappedName;
+            mapZone = gameMap.GetMapZoneFromSceneName(mappedName);
+        }
         gameMap.GetSceneInfo(
             sceneName, 
             mapZone, 
@@ -238,7 +242,7 @@ internal class MapManager : IMapManager {
             out var currentScenePos
         );
 
-        var heroPos = (Vector2) (target != null ? target : hc.transform).position;
+        var heroPos = (Vector2)hc.transform.position;
         mapPosition = gameMap.GetMapPosition(
             heroPos, 
             currentScene, 
@@ -246,7 +250,7 @@ internal class MapManager : IMapManager {
             currentScenePos,
             gameMap.currentSceneSize
         );
-        return float.IsFinite(mapPosition.x) && float.IsFinite(mapPosition.y);
+        return MapIconRule.ValidPosition(mapPosition.x, mapPosition.y);
     }
 
     /// <summary>
@@ -264,7 +268,7 @@ internal class MapManager : IMapManager {
         mapEntry.HasMapIcon = hasMapIcon;
         if (!hasMapIcon) {
             mapEntry.HasPosition = false;
-            if (mapEntry.GameObject) mapEntry.GameObject.SetActive(false);
+            mapEntry.Hide();
         }
     }
 
@@ -280,121 +284,81 @@ internal class MapManager : IMapManager {
         }
 
         // Always store the position in case we later get an active map icon without position
-        mapEntry.HasPosition = float.IsFinite(position.X) && float.IsFinite(position.Y);
+        mapEntry.HasPosition = MapIconRule.ValidPosition(position.X, position.Y);
         if (mapEntry.HasPosition) mapEntry.Position = position;
+        else mapEntry.Hide();
     }
 
-    /// <summary>
-    /// Callback method on the GameMap#CloseQuickMap method.
-    /// </summary>
-    /// <param name="gameMap">The GameMap instance.</param>
     private void OnCloseQuickMap(GameMap gameMap) {
-    
-        // We have closed the map, so we can disable the icons
-        _displayingIcons = false;
-        UpdateMapIconsActive();
+        if (_openMap == gameMap) HideMapIcons();
     }
 
-    /// <summary>
-    /// Callback method on the GameMap#PositionCompass method.
-    /// </summary>
-    /// <param name="gameMap">The GameMap instance.</param>
+    private void HideMapIcons() {
+        _openMap = null;
+        foreach (var entry in _mapEntries.Values) entry.Hide();
+    }
+
     private void OnPositionCompass(GameMap gameMap) {
-        // Otherwise, we have opened the map
-        _displayingIcons = true;
+        _openMap = gameMap;
         UpdateMapIconsActive();
     }
 
-    /// <summary>
-    /// Update all existing map icons based on whether they should be active according to server settings.
-    /// </summary>
     private void UpdateMapIconsActive() {
-        var map = GetGameMap();
-        if (!_displayingIcons || !IconsAllowed || map == null) {
-            foreach (var entry in _mapEntries.Values) {
-                if (entry.GameObject) entry.GameObject.SetActive(false);
-            }
+        if (!_openMap || !_openMap!.compassIcon || !IconsAllowed) {
+            foreach (var entry in _mapEntries.Values) entry.Hide();
             return;
         }
-        _guide.BeginMapLayout();
+        DrawMapIcons(_openMap.transform, _openMap.compassIcon);
+    }
+
+    private void DrawMapIcons(Transform mapRoot, GameObject compassIcon) {
+        _mapLayout.Clear();
+        if (compassIcon.activeSelf) {
+            PeerMapIcon.ReserveHead(compassIcon.GetComponentInChildren<Renderer>(true), _mapLayout);
+        }
         foreach (var player in _players.Values) {
-            if (!_mapEntries.TryGetValue(player.Id, out var entry)) {
-                if (!player.IsInLocalScene) continue;
-                _mapEntries[player.Id] = entry = new PlayerMapEntry();
-            }
-            Vector2 position;
-            if (entry.HasMapIcon && entry.HasPosition) {
-                position = new Vector2(entry.Position.X, entry.Position.Y);
-            } else if (!player.IsInLocalScene || !player.PlayerContainer ||
-                       !TryGetMapPosition(out position, player.PlayerContainer!.transform)) {
-                if (entry.GameObject) entry.GameObject.SetActive(false);
+            if (!_mapEntries.TryGetValue(player.Id, out var entry)) continue;
+            if (!entry.HasMapIcon || !TryGetPeerPosition(player, entry, out var position)) {
+                entry.Hide();
                 continue;
             }
-            if (entry.GameObject && entry.GameObject.transform.parent != map.transform) {
-                Object.Destroy(entry.GameObject);
-                entry.GameObject = null;
-                entry.Label = null;
+            if (entry.Icon == null || !entry.Icon.Root || entry.Icon.Root.transform.parent != mapRoot) {
+                entry.Icon?.Destroy();
+                entry.Icon = new PeerMapIcon(mapRoot, compassIcon, player);
             }
-            if (!entry.GameObject) CreatePlayerIcon(player, entry, map);
-            if (!entry.GameObject) continue;
-            var marker = entry.GameObject!.transform;
-            marker.localPosition = new Vector3(position.x, position.y, marker.localPosition.z);
-            entry.GameObject.SetActive(true);
-            if (entry.Label) _guide.PlaceMapLabel(player.Id, entry.Label!);
+            entry.Icon.Show(position, _mapLayout);
+        }
+        // Reserve all heads, including the native local compass, before fitting any caption.
+        foreach (var entry in _mapEntries.Values) {
+            var icon = entry.Icon;
+            if (icon != null && icon.Root && icon.Root.activeSelf) icon.PlaceName(_mapLayout);
         }
     }
 
-    /// <summary>
-    /// Create a map icon for a player and store it in the mapping.
-    /// </summary>
-    private static void CreatePlayerIcon(ClientPlayerData player, PlayerMapEntry mapEntry, GameMap gameMap) {
-        var compassIconPrefab = gameMap.compassIcon;
-        if (compassIconPrefab == null) {
-            return;
+    private bool TryGetPeerPosition(ClientPlayerData player, PlayerMapEntry entry, out Vector2 position) {
+        // The sender grants visibility first, including when the host requires an equipped compass.
+        if (_openMap && player.IsInLocalScene && player.PlayerContainer && player.PlayerContainer!.activeInHierarchy) {
+            // Both open paths have resolved the current room already. Use the same projection as the local compass.
+            var map = _openMap!;
+            position = map.GetMapPosition(player.PlayerContainer.transform.position, map.currentScene,
+                map.currentSceneObj, map.currentScenePos, map.currentSceneSize);
+            return MapIconRule.ValidPosition(position.x, position.y);
         }
-
-        // Create a new player icon relative to the game map
-        var mapIcon = Object.Instantiate(
-            compassIconPrefab,
-            gameMap.gameObject.transform
-        );
-        mapIcon.name = $"Silkbound.Peer.{player.Id}";
-
-        // Remove the bob effect when walking with the map
-        Object.Destroy(mapIcon.LocateMyFSM("Mapwalk Bob"));
-
-        mapEntry.GameObject = mapIcon;
-        mapEntry.Label = PartyGuide.CreateMapLabel(mapIcon.transform, player.Id, player.Username);
+        position = new Vector2(entry.Position.X, entry.Position.Y);
+        return entry.HasPosition;
     }
 
-    /// <summary>
-    /// Remove a map entry for a player. For example, if they disconnect from the server.
-    /// </summary>
-    /// <param name="id">The ID of the player.</param>
     public void RemoveEntryForPlayer(ushort id) {
         _replay.Left(id);
-        _guide.Remove(id);
-        if (_mapEntries.TryGetValue(id, out var mapEntry)) {
-            if (mapEntry.GameObject != null) {
-                Object.Destroy(mapEntry.GameObject);
-            }
-
-            _mapEntries.Remove(id);
-        }
+        if (_mapEntries.Remove(id, out var entry)) entry.Icon?.Destroy();
     }
 
-    /// <summary>
-    /// Remove all map icons.
-    /// </summary>
     public void RemoveAllIcons() {
-        // Destroy all existing map icons
-        foreach (var mapEntry in _mapEntries.Values) {
-            if (mapEntry.GameObject != null) {
-                Object.Destroy(mapEntry.GameObject);
-                mapEntry.GameObject = null;
-            }
-            mapEntry.Label = null;
+        foreach (var entry in _mapEntries.Values) {
+            entry.Icon?.Destroy();
+            entry.Icon = null;
         }
+        _mapLayout.Clear();
     }
 
     /// <summary>
@@ -409,7 +373,7 @@ internal class MapManager : IMapManager {
         // Reset variables to their initial values
         _lastPosition = Vector3.zero;
         _lastSentMapIcon = false;
-        _displayingIcons = false;
+        _openMap = null;
         _nextMapDraw = _nextBroadcast = 0f;
         _repeatPositionAt = float.PositiveInfinity;
         _replay.Reset();
@@ -453,10 +417,10 @@ internal class MapManager : IMapManager {
         /// <inheritdoc />
         public Math_Vector2 Position { get; set; } = Math_Vector2.Zero;
 
-        /// <summary>
-        /// The game object corresponding to the map icon.
-        /// </summary>
-        public GameObject? GameObject { get; set; }
-        public UnityEngine.UI.Text? Label { get; set; }
+        public PeerMapIcon? Icon { get; set; }
+
+        internal void Hide() {
+            if (Icon != null && Icon.Root) Icon.Root.SetActive(false);
+        }
     }
 }

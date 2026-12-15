@@ -11,7 +11,7 @@ namespace SSMP.Game.Settings;
 /// <summary>
 /// Settings class that stores user preferences.
 /// </summary>
-internal class ModSettings : IModSettings {
+internal partial class ModSettings : IModSettings {
     /// <summary>
     /// The name of the file containing the mod settings.
     /// </summary>
@@ -76,6 +76,7 @@ internal class ModSettings : IModSettings {
     /// </summary>
     public int DressColor { get; set; }
 
+    // Keep PartyPanel and PartySignals in the settings file for rollback only.
     public byte PartyPanel { get; set; }
     public byte PartyFade { get; set; }
     public byte PartyEffects { get; set; }
@@ -104,31 +105,6 @@ internal class ModSettings : IModSettings {
     } = true;
 
     /// <summary>
-    /// The last used server settings in a hosted server.
-    /// </summary>
-    public ServerSettings? ServerSettings { get; set; }
-
-    // Keep the old profile intact for four-player games and rollback. Copy other
-    // options (including item sharing) once, then remember the host's own changes.
-    public ServerSettings? FivePlayerRules { get; set; }
-
-    internal ServerSettings HostRules() {
-#if SILK_FIVE
-        return FivePlayerRules ??= PartyRules.FirstFivePlayerRoom(ServerSettings);
-#else
-        return ServerSettings ??= new ServerSettings();
-#endif
-    }
-
-    /// <summary>
-    /// (coop, 0.3.37) Whether a saved Rebind window of the old default (12 s) was moved to the new one (0: a down lasts
-    /// until a friend frees the player or they let go), once: a host's saved settings kept 12 s otherwise.
-    /// </summary>
-    public bool RebindNoWindowMoved { get; set; }
-    // Only migrate the old compass-only default once. A host's later /set choice wins.
-    public bool PartyMapDefaultsApplied { get; set; }
-
-    /// <summary>
     /// The settings for the MatchMaking Server (MMS).
     /// </summary>
     public MmsSettings MmsSettings { get; set; } = new();
@@ -144,24 +120,16 @@ internal class ModSettings : IModSettings {
             return New();
         }
 
-        // Try to load the mod settings from the file or construct a new instance if the util returns null
+        // Both builds save the same JSON. Run migrations only for the active host profile.
         var modSettings = FileUtil.LoadObjectFromJsonFile<ModSettings>(filePath);
-        if (modSettings is { PartyMapDefaultsApplied: false }) {
-            if (modSettings.ServerSettings is { OnlyBroadcastMapIconWithCompass: true } settings)
-                settings.AlwaysShowMapIcons = true;
-            modSettings.PartyMapDefaultsApplied = true;
-            modSettings.Save();
-        }
-        if (modSettings is { RebindNoWindowMoved: false }) {
-            if (modSettings.ServerSettings is { RebindWindowSeconds: 12 } server) server.RebindWindowSeconds = 0;
-            modSettings.RebindNoWindowMoved = true;
-            modSettings.Save();
-        }
+        if (modSettings != null && modSettings.MigrateHostRules()) modSettings.Save();
 
         return modSettings ?? New();
 
         ModSettings New() {
-            var newModSettings = new ModSettings { RebindNoWindowMoved = true, PartyMapDefaultsApplied = true };
+            var newModSettings = new ModSettings {
+                RebindNoWindowMoved = true, PartyMapDefaultsApplied = true, FivePlayerSchemeAApplied = CoopLimit.Total == 5
+            };
             newModSettings.Save();
             return newModSettings;
         }

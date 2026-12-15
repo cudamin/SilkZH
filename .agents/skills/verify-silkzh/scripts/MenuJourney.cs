@@ -146,7 +146,8 @@ public sealed class MenuJourney : BaseUnityPlugin {
             if (Time.realtimeSinceStartup > until) throw new Exception("Multiplayer button not ready");
             yield return null;
         }
-        var cap = AccessTools.TypeByName("SSMP.CoopLimit").GetField("Total").GetRawConstantValue();
+        var cap = (int)AccessTools.TypeByName("SSMP.CoopLimit").GetField("Total").GetRawConstantValue();
+        var restart = File.ReadAllText(Path.Combine(Paths.GameRootPath, ".silkzh-journey")) == "restart";
         Record("READY StartMultiplayerButton players=" + cap);
         yield return new WaitForSecondsRealtime(.5f);
         CaptureMenu(initial, "native-title.png");
@@ -154,11 +155,13 @@ public sealed class MenuJourney : BaseUnityPlugin {
         Submit(initial);
         var path = new[] {
             ("Multiplayer", "多人游戏", "Party View", new[]{"用户名：", "入房时自动分配造型，每人独占一款", "创建房间", "加入房间", "同行设置"}),
-            ("Party View", "同行设置", "Back", new[]{"队伍状态：", "自动", "队友身影：", "动态淡化", "队友特效：", "简化", "同行标记："}),
+            ("Party View", "同行设置", "Back", new[]{"队友身影：", "动态淡化", "队友特效：", restart ? "完整" : "简化"}),
+            ("Multiplayer", "多人游戏", "Party View", new[]{"创建房间", "加入房间", "同行设置"}),
+            ("Party View", "同行设置", "Back", new[]{"队友身影：", "动态淡化", "队友特效：", "完整"}),
             ("Multiplayer", "多人游戏", "Host a Game", new[]{"用户名：", "创建房间", "加入房间", "同行设置"}),
             ("Host a Game", "创建房间", "Room Rules", new[]{"连接方式：", "房间可见性：", "房间规则", "创建"}),
             ("Room Rules", "房间规则", "Back", new[]{"玩法预设：", "首领集合：", "首领生命：", "常规加成", "每场救援：", "临时梯子：", "地图标记：",
-                (int)cap == 5 ? "自由探索" : "自定义", (int)cap == 5 ? "各自行动" : "集合并等待", (int)cap == 5 ? "两次" : "一次"}),
+                restart ? "自由探索" : cap == 5 ? "结伴同行" : "自定义", restart ? "各自行动" : "集合并等待", cap == 5 ? "两次" : "一次"}),
             ("Host a Game", "创建房间", "Back", new[]{"连接方式：", "房间可见性：", "创建"}),
             ("Multiplayer", "多人游戏", "Join a Game", new[]{"创建房间", "加入房间"}),
             ("Join a Game", "加入房间", "Join by IP", new[]{"邀请码：", "加入", "IP 直连"}),
@@ -167,6 +170,7 @@ public sealed class MenuJourney : BaseUnityPlugin {
             ("Multiplayer", "多人游戏", "", new[]{"用户名：", "创建房间", "加入房间"})
         };
         GameObject previous = null;
+        var viewedEffects = false;
         foreach (var (name, title, next, expected) in path) {
             until = Time.realtimeSinceStartup + 20;
             GameObject screen;
@@ -177,30 +181,43 @@ public sealed class MenuJourney : BaseUnityPlugin {
                     (screen ? string.Join(" | ", Labels(screen)) : "no active screen"));
                 yield return null;
             }
+            // Wait for GoRoutine to return focus before Submit can set it itself.
+            if (previous && (previous.name == "Silkbound Party View" || previous.name == "Silkbound Room Rules")) {
+                var button = screen.transform.Find("Content/" + previous.name.Substring("Silkbound ".Length))
+                    .GetComponentInChildren<MenuButton>();
+                while (EventSystem.current.currentSelectedGameObject != button.gameObject) {
+                    if (Time.realtimeSinceStartup > until) throw new Exception("Return focus lost from " + previous.name);
+                    yield return null;
+                }
+            }
             Record("VIEW " + name + " -> " + string.Join(" | ", Labels(screen)));
             if (name == "Party View" || name == "Room Rules") {
                 yield return new WaitForSecondsRealtime(.5f);
                 var personal = name == "Party View";
                 CaptureMenu(screen, personal ? "party-view.png" : "room-rules.png");
                 yield return null;
-                if (personal || (int)cap == 5) {
-                    var key = personal ? "Party Panel" : "Play Style";
-                    MoveChoice(screen, key, true);
-                    yield return new WaitForSecondsRealtime(.4f);
-                    if (!Labels(screen).Any(s => s == (personal ? "完整" : "结伴同行")) ||
-                        !personal && !Labels(screen).Any(s => s == "集合并等待")) throw new Exception("Choice did not advance " + key);
-                    if (!personal) {
-                        MoveChoice(screen, key, false);
+                if (personal) {
+                    if (screen.transform.Find("Content/Party Panel") || screen.transform.Find("Content/Party Signals") ||
+                        Labels(screen).Any(s => s == "队伍状态：" || s == "同行标记："))
+                        throw new Exception("Removed party controls are still present");
+                    var fade = screen.transform.Find("Content/Party Fade").GetComponentInChildren<MenuOptionHorizontal>();
+                    var effects = screen.transform.Find("Content/Party Effects").GetComponentInChildren<MenuOptionHorizontal>();
+                    if (fade.navigation.selectOnDown != effects || effects.navigation.selectOnDown !=
+                        screen.transform.Find("Controls/ApplyButton").GetComponentInChildren<MenuButton>())
+                        throw new Exception("Cannot navigate from fade to effects and back");
+                    if (!viewedEffects && !restart) {
+                        MoveChoice(screen, "Party Effects", true);
                         yield return new WaitForSecondsRealtime(.4f);
-                        if (expected.Except(Labels(screen)).Any()) throw new Exception("Did not restore exploration preset");
                     }
-                }
-                if (!personal) {
+                    if (effects.optionText.text.Trim() != "完整") throw new Exception("Party Effects did not persist");
+                    Record(viewedEffects ? "PASS Party Effects reopened" : "PASS Party Effects full and no retired controls");
+                    viewedEffects = true;
+                } else {
                     MoveChoice(screen, "Scaling", true);
                     yield return new WaitForSecondsRealtime(.4f);
                     var detail = Labels(screen).FirstOrDefault(x => x.Contains("参战人数") && x.Contains("1.7"));
                     if (detail == null || !detail.Contains("3.3") ||
-                        ((int)cap == 4 ? detail.Contains("五人") || detail.Contains("4 倍") : !detail.Contains("4 倍")))
+                        (cap == 4 ? detail.Contains("五人") || detail.Contains("4 倍") : !detail.Contains("4 倍")))
                         throw new Exception("Scaling description does not match room capacity: " + detail);
                     MoveChoice(screen, "Scaling", false);
                     yield return new WaitForSecondsRealtime(.4f);
@@ -228,6 +245,15 @@ public sealed class MenuJourney : BaseUnityPlugin {
                         yield return new WaitForSecondsRealtime(.4f);
                         if (expected.Except(Labels(screen)).Any() || (bool)dynamicHp.GetValue(host))
                             throw new Exception("Could not return from fixed override to regular scaling");
+                    }
+                    if (cap == 5) {
+                        MoveChoice(screen, "Play Style", restart);
+                        yield return new WaitForSecondsRealtime(.4f);
+                        var style = restart ? "结伴同行" : "自由探索";
+                        var assembly = restart ? "集合并等待" : "各自行动";
+                        if (!Labels(screen).Any(s => s == style) || !Labels(screen).Any(s => s == assembly))
+                            throw new Exception("Could not switch to " + style);
+                        Record(restart ? "PASS preset B after restart then A" : "PASS preset A to B");
                     }
                 }
             }
@@ -267,8 +293,7 @@ public sealed class MenuJourney : BaseUnityPlugin {
         var roster = new[] {
             "小黄蜂", "织梦者A5", "小骑士2", "驿站铃", "一二三四五六七八九十一二三四五六七八九十"
         };
-        var room = (int)cap;
-        foreach (var count in new[] { 3, room }) {
+        foreach (var count in new[] { 3, cap }) {
             Call(panel, "Show", true);
             Call(panel, "SetRoster", (object)roster.Take(count).ToArray(), (byte)248);
             yield return (IEnumerator)Call(multiplayer, "ShowWaitingRoom");

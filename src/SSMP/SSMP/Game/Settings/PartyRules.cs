@@ -8,7 +8,7 @@ internal enum AssemblyMode { Free, Invite, RallyAndWait, RallyOnly, WaitOnly }
 internal static class PartyRules {
     internal static ServerSettings FirstFivePlayerRoom(ServerSettings? previous) {
         var copy = previous?.GetCopy() ?? new ServerSettings();
-        Apply(copy, PlayStyle.Explore);
+        Apply(copy, PlayStyle.Together);
         return copy;
     }
 

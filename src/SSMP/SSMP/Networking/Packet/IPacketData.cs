@@ -27,3 +27,8 @@ public interface IPacketData {
     /// <param name="packet">The raw packet to read from.</param>
     void ReadData(IPacket packet);
 }
+
+// Single-record wire format. Only updates for the same logical record can replace each other.
+internal interface IQueuedAddonData : IPacketData {
+    bool TryMerge(IQueuedAddonData newer);
+}

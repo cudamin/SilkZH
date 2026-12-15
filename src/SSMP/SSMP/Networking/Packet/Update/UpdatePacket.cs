@@ -339,6 +339,12 @@ internal abstract class UpdatePacket<TPacketId> : BasePacket<TPacketId> where TP
         return reliablePacketData;
     }
 
+    // For PacketManager dispatch only. Each item has already been decoded as a single wire record.
+    private sealed class ReceivedBatch : RawPacketDataCollection, IPacketData {
+        public void ReadData(IPacket packet) => throw new NotSupportedException();
+        public void WriteData(IPacket packet) => throw new NotSupportedException();
+    }
+
     /// <inheritdoc />
     protected override void CacheAllPacketData() {
         base.CacheAllPacketData();
@@ -354,11 +360,13 @@ internal abstract class UpdatePacket<TPacketId> : BasePacket<TPacketId> where TP
 
                 // Check whether for this ID there already exists data
                 if (cachedData.TryGetValue(packetId, out var existingPacketData)) {
-                    // If the existing data is a PacketDataCollection, we can simply add all the data instance to it
-                    // If not, we simply discard the resent data, since it is older
+                    // Ordinary single values keep the newest. Independent records must also dispatch retries.
                     if (existingPacketData is RawPacketDataCollection existingPacketDataCollection
                         && packetData is RawPacketDataCollection packetDataCollection) {
                         existingPacketDataCollection.DataInstances.AddRange(packetDataCollection.DataInstances);
+                    } else if (packetData is IQueuedAddonData) {
+                        if (existingPacketData is ReceivedBatch batch) batch.DataInstances.Add(packetData);
+                        else cachedData[packetId] = new ReceivedBatch { DataInstances = { existingPacketData, packetData } };
                     }
                 } else {
                     // If no data exists for this ID, we can simply set the resent data for that key
@@ -379,6 +387,12 @@ internal abstract class UpdatePacket<TPacketId> : BasePacket<TPacketId> where TP
                 var addonPacketData = addonIdDataPair.Value;
 
                 if (CachedAllAddonData!.TryGetValue(addonId, out var existingAddonPacketData)) {
+                    // The cache initially shares the wire dictionary. Keep dispatch-only batches out of it.
+                    if (addonPacketData.PacketData.Values.Any(value => value is IQueuedAddonData)) {
+                        var copy = existingAddonPacketData.GetEmptyCopy();
+                        copy.PacketData = new Dictionary<byte, IPacketData>(existingAddonPacketData.PacketData);
+                        CachedAllAddonData[addonId] = existingAddonPacketData = copy;
+                    }
                     AddResendData(addonPacketData.PacketData, existingAddonPacketData.PacketData);
                 } else {
                     CachedAllAddonData[addonId] = addonPacketData;

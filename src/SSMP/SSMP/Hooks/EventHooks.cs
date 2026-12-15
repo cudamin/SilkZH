@@ -135,6 +135,8 @@ public static class EventHooks {
     /// Hook for GameMap.PositionCompassAndCorpse.
     /// </summary>
     private static Hook? _gameMapPositionCompassAndCorpseHook;
+    private static Hook? _gameMapTryOpenQuickMapHook;
+    private delegate bool OpenQuickMap(GameMap self, out string displayName);
 
     /// <summary>
     /// Hook for GameMap.CloseQuickMap.
@@ -277,7 +279,7 @@ public static class EventHooks {
     public static event Action<byte[]>? HeartGetUpPlayed;
 
     /// <summary>
-    /// Event that is called when GameMap.PositionCompassAndCorpse is called.
+    /// The world map positioned its compass or the quick map opened successfully.
     /// </summary>
     public static event Action<GameMap>? GameMapPositionCompassAndCorpse;
 
@@ -453,6 +455,10 @@ public static class EventHooks {
         _gameMapPositionCompassAndCorpseHook = new Hook(
             typeof(GameMap).GetMethod(nameof(GameMap.PositionCompassAndCorpse)),
             OnGameMapPositionCompassAndCorpse
+        );
+        _gameMapTryOpenQuickMapHook = new Hook(
+            typeof(GameMap).GetMethod(nameof(GameMap.TryOpenQuickMap)),
+            OnGameMapTryOpenQuickMap
         );
         _gameMapCloseQuickMapHook = new Hook(
             typeof(GameMap).GetMethod(nameof(GameMap.CloseQuickMap)),
@@ -744,6 +750,13 @@ public static class EventHooks {
         orig(self);
 
         GameMapPositionCompassAndCorpse?.Invoke(self);
+    }
+
+    // Quick maps call PositionCompassAndCorpseNoUpdate directly, bypassing the world map hook.
+    private static bool OnGameMapTryOpenQuickMap(OpenQuickMap orig, GameMap self, out string displayName) {
+        var opened = orig(self, out displayName);
+        if (opened) GameMapPositionCompassAndCorpse?.Invoke(self);
+        return opened;
     }
 
     private static void OnGameMapCloseQuickMap(Action<GameMap> orig, GameMap self) {

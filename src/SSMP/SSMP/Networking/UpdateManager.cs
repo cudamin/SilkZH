@@ -110,6 +110,9 @@ internal abstract class UpdateManager<TOutgoing, TPacketId>
     /// </summary>
     protected TOutgoing CurrentUpdatePacket { get; private set; }
 
+    // Two different rounds can finish in one tick. Each wire slot can carry one record per tick.
+    private readonly List<(byte Addon, byte Id, byte Size, IQueuedAddonData Data)> _deferred = new();
+
     /// <summary>
     /// Lock object for synchronizing packet assembly. Protected for subclass access.
     /// </summary>
@@ -237,6 +240,8 @@ internal abstract class UpdateManager<TOutgoing, TPacketId>
         }
 
         _isUpdating = false;
+        // The final send has no next tick. Do not stage another room's data after disconnect.
+        lock (Lock) _deferred.Clear();
 
         Logger.Debug("Stopping UDP updates, sending last packet");
         // TODO: Split "flush final packet" from teardown so disconnect/shutdown does not depend on a synchronous
@@ -336,6 +341,11 @@ internal abstract class UpdateManager<TOutgoing, TPacketId>
             // but keep the original instance for reliability data re-sending
             packetToSend = CurrentUpdatePacket;
             CurrentUpdatePacket = new TOutgoing();
+            for (var i = 0; i < _deferred.Count; i++) {
+                var (addon, id, size, data) = _deferred[i];
+                if (GetOrCreateAddonPacketData(addon, size).PacketData.TryAdd(id, data))
+                    _deferred.RemoveAt(i--);
+            }
 
             // Pulse to wake up any threads waiting to set new slice data
             Monitor.PulseAll(Lock);
@@ -436,6 +446,7 @@ internal abstract class UpdateManager<TOutgoing, TPacketId>
             _remoteSequence = 0;
             _sceneOrder = new SceneOrder();
             CurrentUpdatePacket = new TOutgoing();
+            _deferred.Clear();
 
             _rttTracker?.Reset();
 
@@ -575,6 +586,15 @@ internal abstract class UpdateManager<TOutgoing, TPacketId>
         lock (Lock) {
             Packet.Packet.ValidateSize(packetData);
             var addonPacketData = GetOrCreateAddonPacketData(addonId, packetIdSize);
+            if (packetData is IQueuedAddonData next &&
+                addonPacketData.PacketData.TryGetValue(packetId, out var current) && current is IQueuedAddonData queued) {
+                if (queued.TryMerge(next)) return;
+                foreach (var pending in _deferred) {
+                    if (pending.Addon == addonId && pending.Id == packetId && pending.Data.TryMerge(next)) return;
+                }
+                _deferred.Add((addonId, packetId, packetIdSize, next));
+                return;
+            }
             addonPacketData.PacketData[packetId] = packetData;
         }
     }

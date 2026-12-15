@@ -1133,6 +1133,11 @@ internal partial class GamePatcher {
         IHitResponder.HitResponse response = IHitResponder.Response.None;
         try {
             response = orig(self, hitInstance);
+            if (!remote && taker.hp < hp &&
+                (hitInstance.IsHeroDamage || local && hitInstance.Source != null) &&
+                !RemoteAttackComponent.IsRemoteAttack(hitInstance.Source)) {
+                BossDpsClient.NoteLocalHit(taker, hp, taker.hp);
+            }
             if (local && !remote && replaced.HasValue) TravelRecord.NoteHit(hp, taker.hp);
             return response;
         } finally {

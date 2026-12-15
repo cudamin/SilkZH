@@ -2315,8 +2315,11 @@ internal class ConnectInterface {
             return $"连接失败：Silkbound 版本不一致（房主 {mod}，你 {own ?? "未安装"}）。";
         }
 
-        if (Host(PartyEdition.Key) != PartyEdition.Revision)
-            return $"连接失败：请核对简中增强版版本和人数。你使用的是 v{PartyEdition.Revision}。";
+        var edition = Host(PartyEdition.Key);
+        if (edition != PartyEdition.Revision) {
+            var required = edition == null ? "房主未提供简中增强版标识" : $"房主为 v{edition}";
+            return $"连接失败：{required}，你使用的是 v{PartyEdition.Revision}。请与房主安装相同版本和人数的简中增强版。";
+        }
 
         return ErrorInvalidAddons;
     }

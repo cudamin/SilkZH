@@ -45,7 +45,7 @@ internal static class PartyStatusWire {
         var net = api.NetClient;
         var sender = net.GetNetworkSender<Message>(addon);
         var receiver = net.GetNetworkReceiver<Message>(addon, _ => new PacketDataCollection<Notice>());
-        var client = new PartyStatusClient(api.ClientManager, (value, sequence) => {
+        _ = new PartyStatusClient(api.ClientManager, (value, sequence) => {
             if (!net.IsConnected || !addon.Id.HasValue) return;
             try {
                 sender.SendSingleData(Message.Status, new Report { Value = value, Sequence = sequence });
@@ -53,11 +53,8 @@ internal static class PartyStatusWire {
                 // Disconnect won the race with the network queue.
             }
         });
-        // The client dispatcher unwraps notices on the Unity main thread.
-        receiver.RegisterPacketHandler<Notice>(Message.Status, notice => {
-            if (net.IsConnected && addon.Id.HasValue)
-                client.Receive(notice.Source, notice.Value, notice.Sequence);
-        });
+        // Keep decoding updates from older hosts without storing or drawing a local roster.
+        receiver.RegisterPacketHandler<Notice>(Message.Status, static _ => { });
     }
 
     internal static void RegisterServer(ServerAddon addon, IServerApi api) {

@@ -1,8 +1,20 @@
-param([string[]]$VerifiedRuns,[string]$Out='release-3.0.0',[string]$Version='3.0.0')
+param([string[]]$VerifiedRuns,[string]$Out='release-3.1.0',[string]$Version='3.1.0')
 $ErrorActionPreference='Stop'
 Add-Type -AssemblyName System.IO.Compression,System.IO.Compression.FileSystem
 $root=$PSScriptRoot
 $g='C:\GOG Games\Hollow Knight Silksong'
+Add-Type -Path "$g\BepInEx\core\Mono.Cecil.dll"
+function Get-SilkZhPluginId([string]$Dll, [int]$Players) {
+    # Read the negotiated ID without loading Unity or executing plugin code.
+    $assembly=[Mono.Cecil.AssemblyDefinition]::ReadAssembly($Dll)
+    try {
+        $edition=$assembly.MainModule.GetType('SSMP.Game.PartyEdition')
+        $key=($edition.Fields | Where-Object Name -eq 'Key').Constant
+        $revision=($edition.Fields | Where-Object Name -eq 'Revision').Constant
+        if (!$key -or $revision -notmatch "^\d+\.\d+-$Players$") { throw "Invalid $Players-player plugin ID in $Dll" }
+        return "$key $revision"
+    } finally { $assembly.Dispose() }
+}
 $out=Join-Path $root $Out
 $verified=@{}
 if ($VerifiedRuns) {
@@ -80,7 +92,8 @@ foreach($n in 5,4) {
     $versionFile=Join-Path $out "VERSION-$n.txt"
     $dll=Join-Path $root "steam-build\$n\SSMP.dll"
     if ($VerifiedRuns) {$dll=Join-Path $verified["$n-probe"].Folder 'SSMP.dll'}
-    [IO.File]::WriteAllText($versionFile,"SilkZH $Version`r`nSilkZH 简中增强版，$n 人版（含房主）`r`nPlugin ID: SilkboundZH 3.0-$n`r`nBase: Silkbound 0.3.40 / SSMP 80da5b5 / Steam build 33404`r`nBuilt 2026-12-15`r`n",[Text.Encoding]::UTF8)
+    $pluginId=Get-SilkZhPluginId $dll $n
+    [IO.File]::WriteAllText($versionFile,"SilkZH $Version`r`nSilkZH 简中增强版，$n 人版（含房主）`r`nPlugin ID: $pluginId`r`nBase: Silkbound 0.3.40 / SSMP 80da5b5 / Steam build 33404`r`nBuilt 2026-12-15`r`n",[Text.Encoding]::UTF8)
     $doc=[string]([char]0x4f7f)+[char]0x7528+[char]0x8bf4+[char]0x660e+'.txt'
     $readme=Join-Path $out "README-$n.txt"
     [IO.File]::WriteAllText($readme,[IO.File]::ReadAllText("$root\$doc").Replace('{N}',[string]$n).Replace('{V}',$Version).Replace("`r`n","`n").Replace("`n","`r`n"),[Text.Encoding]::UTF8)

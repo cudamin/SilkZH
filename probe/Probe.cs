@@ -40,49 +40,12 @@ public class Probe : BaseUnityPlugin {
         yield return new WaitForSecondsRealtime(2f);
         try { Verify(plugin); }
         catch (Exception e) { Note(e.ToString()); Logger.LogError(e); Application.Quit(1); yield break; }
-        yield return new WaitForSecondsRealtime(.35f);
-        try { CaptureParty(); }
-        catch (Exception e) { Note(e.ToString()); Logger.LogError(e); Application.Quit(1); yield break; }
         yield return new WaitForSecondsRealtime(1f);
+        try { CaptureDps(plugin.GetType().Assembly); }
+        catch (Exception e) { Note(e.ToString()); Logger.LogError(e); Application.Quit(1); yield break; }
+        yield return new WaitForSecondsRealtime(.2f);
         Note("ALL PROBES PASSED"); Logger.LogInfo("ALL PROBES PASSED");
         Application.Quit(0);
-    }
-
-    // In batch mode the screen back buffer is unavailable. Render only our
-    // synthetic HUD on a plain dark ground, without loading any save slots.
-    private void CaptureParty() {
-        var canvas = GameObject.Find("Silkbound.PartyStatus").GetComponentInParent<Canvas>().rootCanvas;
-        var original = (canvas.renderMode, canvas.worldCamera, canvas.planeDistance);
-        var camera = new GameObject("Party proof").AddComponent<Camera>();
-        camera.enabled = false;
-        camera.orthographic = true;
-        camera.clearFlags = CameraClearFlags.SolidColor;
-        camera.backgroundColor = new Color32(20, 19, 31, 255);
-        camera.cullingMask = 1 << canvas.gameObject.layer;
-        var prior = RenderTexture.active;
-        var target = RenderTexture.GetTemporary(Screen.width, Screen.height, 24);
-        var image = new Texture2D(target.width, target.height, TextureFormat.RGB24, false);
-        try {
-            camera.targetTexture = target;
-            canvas.renderMode = RenderMode.ScreenSpaceCamera;
-            canvas.worldCamera = camera;
-            canvas.planeDistance = 1;
-            Canvas.ForceUpdateCanvases();
-            camera.Render();
-            RenderTexture.active = target;
-            image.ReadPixels(new Rect(0,0,target.width,target.height),0,0);
-            image.Apply();
-            System.IO.File.WriteAllBytes(System.IO.Path.Combine(Paths.GameRootPath,"party-sample.png"),image.EncodeToPNG());
-        } finally {
-            canvas.worldCamera = original.worldCamera;
-            canvas.planeDistance = original.planeDistance;
-            canvas.renderMode = original.renderMode;
-            RenderTexture.active = prior;
-            camera.targetTexture = null;
-            RenderTexture.ReleaseTemporary(target);
-            Destroy(camera.gameObject);
-            Destroy(image);
-        }
     }
 
     private void VerifySceneReturn(Assembly asm) {
@@ -303,6 +266,97 @@ public class Probe : BaseUnityPlugin {
         room.gameObject.SetActive(false);
     }
 
+    private void VerifyWings(Assembly asm) {
+        var skins = Activator.CreateInstance(asm.GetType("SSMP.Game.Client.Skin.SkinManager", true));
+        var jump = AccessTools.Method(typeof(HeroController), "DoDoubleJump");
+        var player = new GameObject("Wing wearer", typeof(BoxCollider2D), typeof(MeshFilter), typeof(MeshRenderer), typeof(tk2dSprite));
+        Texture2D fixtureSheet = null;
+        Material fixtureMaterial = null;
+        try {
+            Call(skins, "RegisterHooks");
+            // Harmony's ILGenerator parameter is defined in the game's mscorlib.
+            var current = typeof(PatchProcessor).GetMethods().Single(m => m.Name == "GetCurrentInstructions" &&
+                m.GetParameters()[1].ParameterType == typeof(int));
+            var code = (List<CodeInstruction>)current.Invoke(null, new object[] { jump, int.MaxValue, null });
+            var field = AccessTools.Field(typeof(HeroController), "doubleJumpEffectPrefab");
+            int load = code.FindIndex(i => Equals(i.operand, field));
+            int spawn = code.FindIndex(load + 1, i => i.operand is MethodInfo m && m.DeclaringType == typeof(ObjectPoolExtensions) &&
+                m.Name == "Spawn" && m.GetParameters().Length == 3);
+            var painter = code.Skip(spawn + 1).TakeWhile(i => i.opcode != System.Reflection.Emit.OpCodes.Pop)
+                .Select(i => i.operand).OfType<MethodInfo>().SingleOrDefault(m => m.DeclaringType == skins.GetType() &&
+                    m.Name == "PaintLocalWings");
+            Check(field != null && load >= 0 && spawn > load && painter != null, "local double jump spawn hook");
+
+            var sprite = player.GetComponent<tk2dSprite>();
+            var idle = Resources.FindObjectsOfTypeAll<tk2dSpriteAnimation>().Where(l => l.name == "Knight")
+                .SelectMany(l => l.clips).FirstOrDefault(c => c?.name == "Idle" && c.frames.Length > 0);
+            if (idle == null) throw new Exception("Wing probe requires a loaded Knight Idle frame");
+            sprite.SetSprite(idle.frames[0].spriteCollection, idle.frames[0].spriteId);
+            var prefab = Resources.FindObjectsOfTypeAll<HeroController>().Select(h => field.GetValue(h) as GameObject)
+                .FirstOrDefault(g => g);
+            if (!prefab) prefab = Resources.FindObjectsOfTypeAll<GameObject>().FirstOrDefault(g => g.name == "hornet d jump effect");
+            if (!prefab) {
+                Note("NOTE wing probe uses a synthetic particle fixture. Native double jump prefab unavailable in title scene.");
+                prefab = new GameObject("Wing test fixture");
+                prefab.transform.SetParent(player.transform, false);
+                prefab.SetActive(false);
+                var child = new GameObject("debris_particle_fling", typeof(ParticleSystem));
+                child.transform.SetParent(prefab.transform, false);
+                new GameObject("jump_double_glow").transform.SetParent(prefab.transform, false);
+                fixtureSheet = new Texture2D(38, 114, TextureFormat.RGBA32, false) { name = "down_particle" };
+                fixtureSheet.SetPixels(Enumerable.Repeat(Color.white, 38 * 114).ToArray());
+                fixtureSheet.Apply(false, true);
+                fixtureMaterial = new Material(player.GetComponent<MeshRenderer>().sharedMaterial) { mainTexture = fixtureSheet };
+                child.GetComponent<ParticleSystemRenderer>().sharedMaterial = fixtureMaterial;
+            } else Note("NOTE wing probe uses the loaded double jump prefab " + prefab.name);
+            var effect = Instantiate(prefab, player.transform);
+            var wing = effect.transform.Find("debris_particle_fling")?.GetComponent<ParticleSystemRenderer>();
+            if (!wing || !wing.sharedMaterial || !wing.sharedMaterial.mainTexture)
+                throw new Exception("Missing feather renderer or source texture on " + prefab.name);
+            var original = wing.sharedMaterial;
+            var sheet = original.mainTexture;
+            var glow = effect.transform.Find("jump_double_glow");
+            var particles = wing.GetComponent<ParticleSystem>();
+            float speed = particles.main.simulationSpeed;
+            void Burst() {
+                effect.SetActive(false);
+                effect.SetActive(true);
+                painter.Invoke(null, new object[] { effect, sprite });
+            }
+            var names = new[] { "霜冠", "绯印", "青藤", "流焰", "星月" };
+            for (int i = 0; i < names.Length; ++i) {
+                Call(skins, "UpdatePlayerSkin", player, (byte)(248 + i));
+                Burst();
+                var painted = wing.sharedMaterial.mainTexture;
+                if (wing.sharedMaterial == original || original.mainTexture != sheet || painted.name != "双跳羽翼·" + names[i]
+                    || painted.width != 114 || painted.height != 342 || !glow || particles.main.simulationSpeed != speed)
+                    throw new Exception("Wrong feather material or effect for " + names[i]);
+            }
+            // Replay the remote animation on a second instance using the same prefab.
+            var effects = new GameObject("Effects");
+            effects.transform.SetParent(player.transform, false);
+            var peer = Instantiate(prefab, effects.transform);
+            peer.name = "double_jump_feathers";
+            var remote = Activator.CreateInstance(asm.GetType("SSMP.Animation.Effects.Movement.FaydownCloak", true));
+            var crest = Activator.CreateInstance(asm.GetType("SSMP.Internals.CrestType", true));
+            Call(remote, "Play", player, crest, new byte[] { 0 });
+            var peerWing = peer.transform.Find("debris_particle_fling").GetComponent<ParticleSystemRenderer>();
+            Check(wing.sharedMaterial.shader == original.shader && wing.sharedMaterial != peerWing.sharedMaterial &&
+                peerWing.sharedMaterial.mainTexture.name == wing.sharedMaterial.mainTexture.name &&
+                peer.transform.Find("jump_double_glow"), "five pooled wing designs");
+            Call(skins, "UpdatePlayerSkin", player, (byte)0);
+            bool cleared = wing.sharedMaterial == original && peerWing.sharedMaterial == original;
+            Burst();
+            Check(cleared && wing.sharedMaterial == original && original.mainTexture == sheet,
+                fixtureMaterial ? "restore fixture wing material" : "restore vanilla wings");
+        } finally {
+            Call(skins, "DeregisterHooks");
+            Destroy(player);
+            if (fixtureMaterial) Destroy(fixtureMaterial);
+            if (fixtureSheet) Destroy(fixtureSheet);
+        }
+    }
+
     // Check the actual tk2d draw, including packed frames, without loading a save.
     private void VerifyMasks(Assembly asm) {
         var skins = Activator.CreateInstance(asm.GetType("SSMP.Game.Client.Skin.SkinManager",true));
@@ -408,16 +462,16 @@ public class Probe : BaseUnityPlugin {
         var client = Field(Field(plugin, "_gameManager"), "_clientManager");
         var original = Call(Get(client, "ServerSettings"), "GetCopy");
         var chat = AccessTools.Field(AccessTools.TypeByName("SSMP.Ui.UiManager"), "InternalChatBox").GetValue(null);
-        IEnumerable<object> Messages() => ((IEnumerable)Field(chat,"_messages")).Cast<object>().Where(m => m != null);
-        string Update(params (string name, object value)[] fields) {
-            var prior = Messages().FirstOrDefault();
+        var messages = (Array)Field(chat,"_messages");
+        var prior = messages.GetValue(0);
+        void Update(params (string name, object value)[] fields) {
             var settings = Call(Get(client, "ServerSettings"), "GetCopy");
             foreach (var (name, value) in fields) settings.GetType().GetProperty(name).SetValue(settings, value);
             var packet = Activator.CreateInstance(AccessTools.TypeByName("SSMP.Networking.Packet.Data.ServerSettingsUpdate"));
             packet.GetType().GetProperty("ServerSettings").SetValue(packet, settings);
             Call(client, "OnServerSettingsUpdated", packet);
-            return string.Concat(Messages().TakeWhile(m => m != prior).Reverse().Select(m =>
-                ((Text)Field(Field(m, "_textComponent"), "_textObject")).text));
+            if (!settings.Equals(Get(client, "ServerSettings")))
+                throw new Exception("Room settings were not applied: " + string.Join(", ", fields.Select(f => f.name)));
         }
         var failures = new List<string>();
         void Expect(bool ok, string label, string seen) {
@@ -434,56 +488,295 @@ public class Probe : BaseUnityPlugin {
             "room endpoint bounds", "empty host accepted=" + Endpoint(":26960") + ", zero accepted=" + Endpoint("localhost:0"));
         try {
             Update(("RallyAtBoss", false), ("BossWaitRule", false), ("ConfirmRally", false));
-            var invite = Update(("RallyAtBoss",true), ("ConfirmRally",true));
-            Expect(invite.Contains("邀请") && !invite.Contains("自动集合已开启"), "invite is voluntary", invite);
-            var automatic = Update(("ConfirmRally", false));
-            Expect(automatic.Contains("自动集合"), "switch from invitation to auto rally", automatic);
-            var dynamic = Update(("DynamicDifficulty", true));
-            Expect(dynamic.Contains("参战人数"), "dynamic scaling announced", dynamic);
-            var lastLine = ((Text)Field(Field(Messages().First(), "_textComponent"), "_textObject")).text;
-            Expect(lastLine.Contains("参战人数") && lastLine.Contains("首领"), "dynamic scaling fits chat row", lastLine);
-            var inactive = Update(("BossHealthPerPlayer", (byte)75));
-            Expect(!inactive.Contains("75%"), "inactive bonus is not announced", inactive);
-            var fixedHp = Update(("BossHealthFixed", (byte)200));
-            Expect(fixedHp.Contains("200%"), "fixed scaling announced", fixedHp);
-            var restored = Update(("BossHealthFixed", (byte)0));
-            Expect(restored.Contains("参战人数") && !restored.Contains("75%"), "dynamic scaling restored", restored);
+            Update(("RallyAtBoss", true), ("ConfirmRally", true));
+            Update(("ConfirmRally", false), ("BossWaitRule", true));
+            Update(("DynamicDifficulty", true));
+            Update(("BossHealthPerPlayer", (byte)80));
+            Update(("BossHealthFixed", (byte)200));
+            Update(("BossHealthFixed", (byte)0));
+            Update(("DoubleMobHealth", true), ("AlwaysShowMapIcons", false));
+            // ChatBox prepends a new message even if the history is full.
+            Check(ReferenceEquals(prior, messages.GetValue(0)), "room rule updates apply without chat");
         } finally { Call(Get(client, "ServerSettings"), "SetAllProperties", original); }
         if (failures.Count != 0) throw new Exception("Room feedback: " + string.Join(", ",failures));
     }
 
+    private void VerifyHostProfile(Assembly asm, int players) {
+        var path = System.IO.Path.Combine(Paths.GameRootPath, "LocalMenuTest", "modsettings.json");
+        var original = System.IO.File.ReadAllBytes(path);
+        var type = asm.GetType("SSMP.Game.Settings.ModSettings", true);
+        object Load() => AccessTools.Method(type, "Load").Invoke(null, null);
+        object Five(object settings) => Get(settings, "FivePlayerRules");
+        object Four(object settings) => Get(settings, "ServerSettings");
+        var party = asm.GetType("SSMP.Game.Settings.PartyRules", true);
+        string Style(object rules) => AccessTools.Method(party, "Match").Invoke(null, new[]{rules})?.ToString();
+        try {
+            // A legacy host's five-player B and a custom four-player profile in the same file.
+            const string legacy = """{"ServerSettings":{"BossHealthPerPlayer":81,"RebindsPerFight":1,"RebindWindowSeconds":12,"AlwaysShowMapIcons":false},"FivePlayerRules":{"RallyAtBoss":false,"BossWaitRule":false,"BossHealthPerPlayer":50,"RebindsPerFight":2,"ItemSharing":false,"KeepLadders":false}}""";
+            System.IO.File.WriteAllText(path, legacy);
+            var loaded = Load();
+            var rules = Call(loaded, "HostRules");
+            var five = players == 5;
+            if (rules != (five ? Five(loaded) : Four(loaded)) || Style(Five(loaded)) != (five ? "Together" : "Explore"))
+                throw new Exception("Wrong host profile or scheme after migration");
+            if (five) {
+                var explore = Enum.Parse(asm.GetType("SSMP.Game.Settings.PlayStyle", true), "Explore");
+                AccessTools.Method(party, "Apply").Invoke(null, new[]{rules, explore});
+            } else rules.GetType().GetProperty("BossHealthPerPlayer").SetValue(rules, (byte)89);
+            Call(loaded, "Save");
+            var saved = Load();
+            if ((bool)Get(saved, "FivePlayerSchemeAApplied") != five || Style(Five(saved)) != "Explore" ||
+                (bool)Get(Five(saved), "KeepLadders") || (bool)Get(Five(saved), "ItemSharing") ||
+                (byte)Get(Four(saved), "BossHealthPerPlayer") != (five ? 81 : 89) ||
+                (five && ((byte)Get(Four(saved), "RebindWindowSeconds") != 12 || (bool)Get(Four(saved), "AlwaysShowMapIcons"))))
+                throw new Exception("Saved profile did not survive reload");
+            System.IO.File.WriteAllText(path, legacy.Replace("Player\":50", "Player\":67"));
+            var custom = Load();
+            Check((byte)Get(Five(custom), "BossHealthPerPlayer") == 67 && (bool)Get(custom, "FivePlayerSchemeAApplied") == five,
+                "isolated host profile " + players + "P");
+        } finally { System.IO.File.WriteAllBytes(path, original); }
+    }
+
+    private void VerifyAddonCompatibility(Assembly asm, object game, int players) {
+        var expected = "3.1-" + players;
+        var host = Field(Field(game, "_serverManager"), "AddonManager");
+        var client = Field(Field(game, "_clientManager"), "_addonManager");
+        foreach (var manager in new[]{host, client}) {
+            foreach (var name in new[]{"SilkboundZH", "SilkZH.Status", "SilkZH.Signal", "SilkZH.Dps"}) {
+                if (!(bool)Call(manager, "TryGetNetworkedAddon", name, expected, null))
+                    throw new Exception("Missing addon " + name + " " + expected);
+            }
+        }
+        foreach (var incompatible in new[]{"3.0-" + players, players == 4 ? "3.1-5" : "3.1-4"}) {
+            if ((bool)Call(host, "TryGetNetworkedAddon", "SilkboundZH", incompatible, null))
+                throw new Exception("Incompatible version accepted: " + incompatible);
+            var addons = (IList)Call(host, "GetNetworkedAddonData");
+            addons.Clear();
+            addons.Add(Activator.CreateInstance(asm.GetType("SSMP.Networking.Packet.Data.AddonData", true), "SilkboundZH", incompatible));
+            var failure = Activator.CreateInstance(asm.GetType("SSMP.Networking.Client.ConnectionInvalidAddonsResult", true));
+            failure.GetType().GetProperty("AddonData").SetValue(failure, addons);
+            var message = (string)AccessTools.Method("SSMP.Ui.ConnectInterface:InvalidAddonsMessage").Invoke(null, new[]{failure});
+            if (!message.Contains("房主") || !message.Contains(incompatible) || !message.Contains(expected))
+                throw new Exception("Missing version in refusal: " + message);
+        }
+        Check(true, "addon compatibility " + expected);
+    }
+
+    private static bool SimulateQuickMap(GameMap map, out string displayName) {
+        displayName = map ? "织梦" : "未开启";
+        return map != null;
+    }
+
+    private void VerifyQuickMapHook(Assembly asm, GameMap template) {
+        var hooks = asm.GetType("SSMP.Hooks.EventHooks", true);
+        var hook = AccessTools.Field(hooks, "_gameMapTryOpenQuickMapHook").GetValue(null);
+        var open = AccessTools.Method(hooks, "OnGameMapTryOpenQuickMap");
+        var original = Delegate.CreateDelegate(open.GetParameters()[0].ParameterType, AccessTools.Method(typeof(Probe), nameof(SimulateQuickMap)));
+        var positioned = hooks.GetEvent("GameMapPositionCompassAndCorpse");
+        int count = 0;
+        Action<GameMap> observe = map => { if (map != template) throw new Exception("Wrong map in quick map callback"); count++; };
+        positioned.AddEventHandler(null, observe);
+        try {
+            object[] closed = { original, null, null }, opened = { original, template, null };
+            Check(hook != null && (bool)Get(hook, "IsApplied") &&
+                !(bool)open.Invoke(null, closed) && (string)closed[2] == "未开启" && count == 0 &&
+                (bool)open.Invoke(null, opened) && (string)opened[2] == "织梦" && count == 1, "native quick map hook");
+        } finally { positioned.RemoveEventHandler(null, observe); }
+    }
+
+    // Render a local detail view using only the game's existing compass art and the production labels.
+    private static void CaptureMapSample(Transform root, Bounds framing, float headHeight) {
+        const int width = 840, height = 380;
+        var camera = new GameObject("Map proof").AddComponent<Camera>();
+        camera.enabled = false;
+        camera.orthographic = true;
+        camera.clearFlags = CameraClearFlags.SolidColor;
+        camera.backgroundColor = new Color32(22, 27, 35, 255);
+        camera.cullingMask = 0;
+        foreach (var node in root.GetComponentsInChildren<Transform>()) camera.cullingMask |= 1 << node.gameObject.layer;
+        camera.transform.position = framing.center + Vector3.back * 10;
+        camera.orthographicSize = Mathf.Max(headHeight * height / 80f, framing.extents.y * 1.2f, framing.extents.x * height / width * 1.15f);
+        var prior = RenderTexture.active;
+        var target = RenderTexture.GetTemporary(width, height, 24);
+        var image = new Texture2D(width, height, TextureFormat.RGB24, false);
+        try {
+            camera.targetTexture = target;
+            camera.aspect = (float)width / height;
+            Canvas.ForceUpdateCanvases();
+            camera.Render();
+            RenderTexture.active = target;
+            image.ReadPixels(new Rect(0, 0, width, height), 0, 0);
+            image.Apply();
+            System.IO.File.WriteAllBytes(System.IO.Path.Combine(Paths.GameRootPath, "party-sample.png"), image.EncodeToPNG());
+            Note($"Map sample {width}x{height} size={camera.orthographicSize} headPx={headHeight * height / (2 * camera.orthographicSize)}");
+            foreach (var head in root.GetComponentsInChildren<Renderer>()) {
+                var point = camera.WorldToScreenPoint(head.bounds.center);
+                int x = Mathf.RoundToInt(point.x), y = Mathf.RoundToInt(point.y);
+                if (!image.GetPixels(x - 12, y - 12, 24, 24).Any(c => c.maxColorComponent > .5f))
+                    throw new Exception("No visible compass at " + head.name);
+            }
+            foreach (var text in root.GetComponentsInChildren<Text>()) {
+                var corners = new Vector3[4];
+                text.rectTransform.GetWorldCorners(corners);
+                var min = camera.WorldToScreenPoint(corners[0]);
+                var max = camera.WorldToScreenPoint(corners[2]);
+                var pixels = image.GetPixels((int)min.x, (int)min.y, (int)(max.x - min.x), (int)(max.y - min.y));
+                if (pixels.Count(c => c.maxColorComponent > .55f) < text.text.Length * 5)
+                    throw new Exception("No visible map username for " + text.text);
+            }
+        } finally {
+            camera.targetTexture = null;
+            RenderTexture.active = prior;
+            RenderTexture.ReleaseTemporary(target);
+            Destroy(image);
+            Destroy(camera.gameObject);
+        }
+    }
+
+    private void VerifyPartyMap(Assembly asm, int cap) {
+        var guideType = asm.GetType("SSMP.Game.Client.PartyGuide", true);
+        var guide = Activator.CreateInstance(guideType, true);
+        Call(guide, "ShowArrow", new Vector2(Screen.width * .5f, Screen.height * .5f));
+        var overlay = (RectTransform)Field(guide, "_root");
+        Canvas.ForceUpdateCanvases();
+        var arrow = overlay.Find("Self Arrow");
+        var geometry = arrow.GetComponent<CanvasRenderer>().GetMesh();
+        Check(arrow.gameObject.activeSelf && geometry && geometry.vertexCount > 0, "rendered geometry Self Arrow");
+        Check(new[]{"Client.PartyDial", "PartyStatusPanel", "SignalDisplay", "SignalClient"}.All(name => asm.GetType("SSMP.Game." + name) == null) &&
+            guideType.GetMethod("ShowRadar", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic) == null &&
+            !overlay.Find("Party Radar") && !GameObject.Find("Party Radar") && !GameObject.Find("Silkbound.PartyStatus"), "retired party overlays absent");
+        Call(guide, "Clear");
+        Check(!overlay.gameObject.activeSelf, "remove guide");
+
+        var cams = GameCameras.SilentInstance;
+        var camera = cams ? cams.hudCamera : null;
+        var hud = camera ? camera.GetComponent<HUDCamera>() : null;
+        if (camera) Note($"HUD {camera.pixelWidth}x{camera.pixelHeight} size={camera.orthographicSize} mask={camera.cullingMask}");
+        var inventory = hud ? Field(hud, "mapManager") as InventoryMapManager : null;
+        if (!inventory) inventory = Resources.FindObjectsOfTypeAll<InventoryMapManager>().FirstOrDefault();
+        var template = inventory ? Field(inventory, "gameMapPrefab") as GameMap : null;
+        if (!template) template = Resources.FindObjectsOfTypeAll<GameMap>().FirstOrDefault(m => Field(m, "compassIcon") is GameObject);
+        var native = template ? Field(template, "compassIcon") as GameObject : null;
+        if (!native) throw new Exception($"Native compass unavailable in menu, HUD={hud}, InventoryMapManager={inventory}, GameMap={template}");
+        VerifyQuickMapHook(asm, template);
+
+        var data = asm.GetType("SSMP.Game.Client.ClientPlayerData", true);
+        var players = (IDictionary)Activator.CreateInstance(typeof(Dictionary<,>).MakeGenericType(typeof(ushort), data));
+        var rules = Activator.CreateInstance(asm.GetType("SSMP.Game.Settings.ServerSettings", true));
+        var manager = Activator.CreateInstance(asm.GetType("SSMP.Game.Client.MapManager", true), null, rules, players);
+        var vector = asm.GetType("SSMP.Math.Vector2", true);
+        void Move(ushort id, Vector2 point) => Call(manager, "UpdatePlayerIcon", id, Activator.CreateInstance(vector, point.x, point.y));
+        var root = new GameObject("Map fixture").transform;
+        root.position = new Vector3(120, 120, 0);
+        try {
+            var fade = root.gameObject.AddComponent(AccessTools.TypeByName("TeamCherry.NestedFadeGroup.NestedFadeGroup"));
+            var local = Instantiate(native, root);
+            local.transform.localPosition = Vector3.zero;
+            local.SetActive(true);
+            var head = local.GetComponentInChildren<Renderer>(true);
+            if (!head) throw new Exception("Native compass has no renderer");
+            foreach (var r in local.GetComponentsInChildren<Renderer>(true))
+                Note($"Compass {r.name} {r.GetType().Name} layer={r.gameObject.layer} sorting={r.sortingLayerID}/{r.sortingOrder} enabled={r.enabled} bounds={r.bounds} scale={r.transform.lossyScale}");
+            var unit = head.bounds.size.y;
+            if (unit < .001f) throw new Exception("Native compass has zero height");
+            var names = new[]{"织梦者A5", "小骑士2", "一二三四五六七八九十一二三四五六七八九十", "驿站铃"};
+            var positions = new[]{new Vector2(-6f, 1.8f), new Vector2(-4.6f, 1.8f), new Vector2(3.9f, -2.2f), new Vector2(6f, 1.9f)};
+            for (ushort id = 1; id < cap; ++id) {
+                var peer = Activator.CreateInstance(data, true);
+                data.GetProperty("Id").SetValue(peer, id);
+                data.GetProperty("Username").SetValue(peer, names[id-1]);
+                data.GetProperty("SkinId").SetValue(peer, (byte)(247 + id));
+                players.Add(id, peer);
+                Call(manager, "UpdatePlayerHasIcon", id, true);
+                Move(id, positions[id-1] * unit);
+            }
+            void Draw() { Call(manager, "DrawMapIcons", root, local); Canvas.ForceUpdateCanvases(); }
+            Transform Peer(int id) => root.Find("Silkbound.Peer." + id);
+            var quickScale = (Vector3)AccessTools.Field(typeof(GameMap), "QuickMapScale").GetValue(null);
+            foreach (var zoom in new[]{quickScale.x, 1.15f, 1.4f}) {
+                root.localScale = new Vector3(zoom, zoom, 1f);
+                Draw();
+                var frame = head.bounds;
+                var boxes = new List<Rect>();
+                var corners = new Vector3[4];
+                for (int id = 1; id < cap; ++id) {
+                    var marker = Peer(id);
+                    if (!marker || !marker.gameObject.activeSelf) throw new Exception("Missing peer icon " + id);
+                    var b = marker.GetComponentInChildren<Renderer>(true).bounds;
+                    var text = marker.GetComponentInChildren<Text>();
+                    text.rectTransform.GetWorldCorners(corners);
+                    var box = Rect.MinMaxRect(corners[0].x, corners[0].y, corners[2].x, corners[2].y);
+                    Note($"Peer {id} zoom={zoom} head={b} font={text.font.name} size={text.fontSize} caption={box} layer={text.gameObject.layer}");
+                    if (text.text != names[id-1] || !text.text.All(text.font.HasCharacter) || text.alignment != TextAnchor.MiddleCenter ||
+                        Vector2.Distance(marker.localPosition, positions[id-1] * unit) > .001f || Mathf.Abs(box.center.x - b.center.x) > .001f ||
+                        box.yMin <= b.max.y || boxes.Any(other => other.Overlaps(box)) || Mathf.Abs(b.size.y - unit * zoom) > .001f)
+                        throw new Exception("Incorrect map marker or caption for " + id);
+                    boxes.Add(box);
+                    frame.Encapsulate(b);
+                    frame.Encapsulate(corners[0]);
+                    frame.Encapsulate(corners[2]);
+                }
+                if (zoom == quickScale.x) CaptureMapSample(root, frame, unit * zoom);
+            }
+            Check(true, "map usernames above peer icons");
+            var alpha = AccessTools.Property(fade.GetType(), "AlphaSelf");
+            alpha.SetValue(fade, .35f);
+            var captions = root.GetComponentsInChildren<Text>().Select(t => t.GetComponentInParent<CanvasGroup>()).ToArray();
+            Check(captions.Length == cap - 1 && captions.All(c => c && !c.blocksRaycasts && Mathf.Abs(c.alpha - .35f) < .001f),
+                "map names follow the native fade");
+            alpha.SetValue(fade, 1f);
+            Call(manager, "OnSceneChanged");
+            Check(root.GetComponentsInChildren<Text>().Length == 0, "map scene change hides names");
+            Draw();
+            Check(root.GetComponentsInChildren<Text>().Length == cap - 1, "map names restored once on reopen");
+            Call(manager, "UpdatePlayerHasIcon", (ushort)1, false);
+            Move(1, Vector2.zero);
+            Move(2, new Vector2(-1000f, -1000f));
+            Move(3, new Vector2(float.NaN, 0f));
+            Draw();
+            Check(!Peer(1).gameObject.activeSelf && !Peer(2).gameObject.activeSelf && !Peer(3).gameObject.activeSelf,
+                "disabled and invalid map positions hidden");
+            Call(manager, "UpdatePlayerHasIcon", (ushort)1, true);
+            Move(1, Vector2.zero);
+            Draw();
+            var first = Peer(1);
+            Check(first.gameObject.activeSelf, "map origin restored");
+            Call(manager, "RemoveEntryForPlayer", (ushort)1);
+            Check(!first.gameObject.activeSelf, "removed map peer hidden");
+            local.SetActive(false);
+            Call(manager, "RemoveAllIcons");
+            Move(2, Vector2.one);
+            Move(3, -Vector2.one);
+            Draw();
+            Check(!local.activeSelf && root.GetComponentsInChildren<Text>().Length == cap - 2,
+                "peer names independent of local compass visibility");
+            local.SetActive(true);
+            Call(manager, "OnDisconnect");
+            Check(((IDictionary)Field(manager, "_mapEntries")).Count == 0 && root.GetComponentsInChildren<Text>().Length == 0 && local.activeSelf,
+                "map icons cleared without changing local compass");
+        } finally { Destroy(root.gameObject); }
+    }
+
     private void Verify(BaseUnityPlugin plugin) {
         var asm = plugin.GetType().Assembly;
+        var cap = (int)asm.GetType("SSMP.CoopLimit").GetField("Total").GetRawConstantValue();
+        VerifyPartyMap(asm, cap);
         VerifyMasks(asm);
+        VerifyWings(asm);
         Check(((string)AccessTools.Method("SSMP.Util.FileUtil:GetConfigPath").Invoke(null,null)).EndsWith("LocalMenuTest"),"isolated configuration");
         VerifySceneReturn(asm);
         VerifyPatrol(asm);
-        var mock = new GameObject("Mock", typeof(MeshRenderer));
-        var guideType = asm.GetType("SSMP.Game.Client.PartyGuide");
-        var guide = Activator.CreateInstance(guideType, true);
-        Call(guide,"ShowArrow",new Vector2(Screen.width*.5f,Screen.height*.5f));
-        for (ushort id=1;id<=4;id++) Call(guide,"ShowRadar",id,"小黄蜂",new Vector2(10*id,-2*id));
-        var overlay=(RectTransform)Field(guide,"_root");
-        Check(overlay.Find("Self Arrow").gameObject.activeSelf && overlay.Find("Party Radar/Name 1").GetComponent<Text>().text == "#1 小黄蜂" && overlay.Find("Party Radar/Peer 4"), "local arrow and 4 radar peers");
-        Canvas.ForceUpdateCanvases();
-        foreach(var target in new[]{"Self Arrow", "Party Radar"}) {
-            var drawn = overlay.Find(target).GetComponent<CanvasRenderer>().GetMesh();
-            Check(drawn && drawn.vertexCount>0, "rendered geometry " + target);
-        }
-        var label = (Text)AccessTools.Method(guideType,"CreateMapLabel").Invoke(null,new object[]{mock.transform,(ushort)2,"小骑士"});
-        Check(label.text == "#2 小骑士" && label.font.HasCharacter('骑'), "map player ID and name");
-        Call(guide,"Remove",(ushort)1);
-        Call(guide,"Clear");
-        Check(!overlay.gameObject.activeSelf,"remove guide");
         var serverSettings = Activator.CreateInstance(asm.GetType("SSMP.Game.Settings.ServerSettings"));
         Check((bool)Get(serverSettings,"AlwaysShowMapIcons"), "map default");
-        var cap = (int)asm.GetType("SSMP.CoopLimit").GetField("Total").GetRawConstantValue();
+        VerifyHostProfile(asm, cap);
+        VerifyAddonCompatibility(asm, Field(plugin, "_gameManager"), cap);
         var ui = Field(Field(plugin, "_gameManager"), "_uiManager");
         var menu = Call(ui, "GameStyleMenu");
         Check(menu != null, "GameStyleMenu");
         VerifyRoomFeedback(plugin, menu);
         var screen = Field(menu, "_main");
-        var names = new[]{"小黄蜂", "织梦者A", "小骑士2", "驿站铃", "一二三四五六七八九十一二三四五六七八九十"}.Take(cap).ToArray();
+        var names = new[]{"小黄蜂", "织梦者A", "小骑士2", "驿站铃"}.Take(cap - 1)
+            .Append("一二三四五六七八九十一二三四五六七八九十").ToArray();
         var conn = Field(menu, "_connect");
         foreach (var name in names) {
             Call(screen, "Set", "Name", name);
@@ -518,14 +811,22 @@ public class Probe : BaseUnityPlugin {
         var multiplier = AccessTools.Method("BossRule.BossScaling:Multiplier");
         Check(Harmony.GetPatchInfo(multiplier)?.Owners.Contains("silkbound.ssmp.zh.dynamic-scaling") == true,
             "optional boss scaling hook");
-        var hp = (float)multiplier.Invoke(null,new object[]{cap,50,0});
-        Check(hp == 1 + 0.5f * (cap-1), "Boss HP x" + hp);
+        float BossHp(object rules) => (float)multiplier.Invoke(null, new object[] {
+            cap, (int)(byte)Get(rules, "BossHealthPerPlayer"), (int)(byte)Get(rules, "BossHealthFixed")
+        });
+        var defaults = Field(Field(menu, "_options"), "_host");
+        Check(BossHp(defaults) == (cap == 5 ? 4f : 2.5f), cap == 5 ? "Boss HP default x4" : "Boss HP default x2.5");
+        if (cap == 5) {
+            var explore = Call(defaults, "GetCopy");
+            var style = Enum.Parse(asm.GetType("SSMP.Game.Settings.PlayStyle", true), "Explore");
+            AccessTools.Method("SSMP.Game.Settings.PartyRules:Apply").Invoke(null, new[] { explore, style });
+            Check(BossHp(explore) == 3f, "Boss HP scheme B x3");
+        }
         AccessTools.Method("BossRule.RebindLook:HintFor").Invoke(null,new object[]{root.transform,names[0],null});
         Check(root.transform.Find("Rebind Hint").GetComponentInChildren<Text>(true).text.Contains("救起"), "rescue prompt");
         var packetType = asm.GetType("SSMP.Networking.Packet.Packet");
         VerifyOutfitPackets(asm,serverSettings,packetType);
         VerifyRally(asm,serverSettings,packetType);
-        VerifyPartyPresentation(asm, names);
         var p = Activator.CreateInstance(packetType);
         var playerType = asm.GetType("SSMP.Networking.Packet.Data.ServerInfo+PlayerInfo");
         byte skin = 248;
@@ -541,6 +842,237 @@ public class Probe : BaseUnityPlugin {
             var info = playerType.GetMethod("ReadData").Invoke(null,new object[]{wire});
             Check((string)Get(info,"Username") == name,"network roundtrip " + name);
             Check((byte)Get(info,"SkinId")==skin++, "skin id roundtrip");
+        }
+    }
+
+    private static T NewReport<T>(byte _) => (T)Activator.CreateInstance(typeof(T));
+
+    // Exercise the real queue and server dispatcher without connecting a transport.
+    private static void VerifyQueuedFinals(Assembly asm, Type packetType, Type reportType) {
+        const byte addon = 245, id = 1, count = 4; // Report is the second of four wire slots.
+        var sender = Activator.CreateInstance(asm.GetType("SSMP.Networking.Client.ClientUpdateManager", true));
+        Call(sender, "InitializeManagersIfNeeded");
+        var dispatcher = Activator.CreateInstance(asm.GetType("SSMP.Networking.Packet.PacketManager", true));
+        var updateType = Get(sender, "CurrentUpdatePacket").GetType();
+        var registry = (IDictionary)updateType.GetProperty("AddonPacketInfoDict",
+            BindingFlags.Public | BindingFlags.Static | BindingFlags.FlattenHierarchy).GetValue(null);
+        var info = asm.GetType("SSMP.Networking.Packet.AddonPacketInfo", true);
+        var factory = typeof(Probe).GetMethod(nameof(NewReport), BindingFlags.Static | BindingFlags.NonPublic)
+            .MakeGenericMethod(reportType).CreateDelegate(info.GetProperty("PacketDataInstantiator").PropertyType);
+        var received = new List<(string, uint, long, bool)>();
+        Action<ushort, object> collect = (source, data) => received.Add(((string)Field(data, "Scene"),
+            (uint)Field(data, "Round"), (long)Field(data, "Damage"), (bool)Field(data, "Final")));
+        var handler = asm.GetType("SSMP.Networking.Packet.ServerPacketHandler", true);
+        Call(dispatcher, "RegisterServerAddonUpdatePacketHandler", addon, id, collect.Method.CreateDelegate(handler, collect.Target));
+        void Queue(string scene, uint round, long damage, bool final = true) {
+            var report = Activator.CreateInstance(reportType);
+            reportType.GetField("Scene").SetValue(report, scene);
+            reportType.GetField("Round").SetValue(report, round);
+            reportType.GetField("Damage").SetValue(report, damage);
+            reportType.GetField("Final").SetValue(report, final);
+            Call(sender, "SetAddonData", addon, id, count, report);
+        }
+        void Deliver() {
+            var outgoing = Get(sender, "CurrentUpdatePacket");
+            Call(sender, "CreateAndSendPacket");
+            var wire = Activator.CreateInstance(packetType);
+            Call(outgoing, "CreatePacket", wire);
+            var bytes = (byte[])Call(wire, "ToArray");
+            var payload = Activator.CreateInstance(packetType, bytes, 2, bytes.Length - 2);
+            var incoming = Activator.CreateInstance(updateType);
+            if (!(bool)Call(incoming, "ReadPacket", payload)) throw new Exception("Invalid DPS update");
+            Call(dispatcher, "HandleServerUpdatePacket", (ushort)1, incoming);
+        }
+        registry.Add(addon, Activator.CreateInstance(info, factory, count));
+        try {
+            foreach (var (reverse, other) in new[] { (false, 0L), (true, 0L), (false, 42L) }) {
+                received.Clear();
+                if (reverse) Queue("Tut_04", 2, other);
+                Queue("Tut_03", 1, 65, false);
+                Queue("Tut_03", 1, 70);
+                if (!reverse) Queue("Tut_04", 2, other);
+                Deliver();
+                Deliver();
+                if (received.Count != 2 || !received.Contains(("Tut_03", 1u, 70L, true)) ||
+                    !received.Contains(("Tut_04", 2u, other, true)))
+                    throw new Exception("Lost simultaneous finals: " + string.Join(", ", received));
+            }
+            received.Clear();
+            Queue("Tut_03", 3, 71);
+            Queue("Tut_03", 4, 81);
+            var lost = Get(sender, "CurrentUpdatePacket");
+            Call(sender, "CreateAndSendPacket");
+            Call(sender, "ResendReliableData", lost);
+            Deliver();
+            if (received.Count != 2 || !received.Contains(("Tut_03", 3u, 71L, true)) ||
+                !received.Contains(("Tut_03", 4u, 81L, true))) throw new Exception("Lost a retried final");
+            Queue("Tut_03", 5, 91);
+            Queue("Tut_04", 6, 92);
+            Call(sender, "Reset");
+            Deliver();
+            Deliver();
+            if (received.Count != 2) throw new Exception("Queued report survived reset");
+        } finally { registry.Remove(addon); }
+    }
+
+    private void VerifyDps(Assembly asm, Type packetType) {
+        var tracker = Activator.CreateInstance(AccessTools.TypeByName("BossRule.FightTracker"), true);
+        var server = AccessTools.Field(asm.GetType("SSMP.Game.BossDpsServer", true), "_current").GetValue(null);
+        var board = Field(server, "_board");
+        var active = (IDictionary)Field(board, "_active");
+        if (((IDictionary)Field(board, "_rounds")).Count != 0) throw new Exception("Expected idle DPS board");
+        const string scene = "Probe_DPS";
+        try {
+            Call(tracker, "Start", scene, "boss", Array.Empty<ushort>());
+            if (active.Contains(scene)) throw new Exception("Empty roster started a DPS round");
+            Call(tracker, "Start", scene, "boss", new ushort[] { 1 });
+            Check(active.Contains(scene), "boss DPS start hook");
+            var first = active[scene];
+            // With no spectators BossRule returns null to its broadcaster even though the fight ended.
+            if (Call(tracker, "Left", (ushort)1) != null || active.Contains(scene))
+                throw new Exception("Last fighter left an active DPS round");
+            Call(tracker, "Start", scene, "boss", new ushort[] { 1 });
+            Call(tracker, "BossDefeated");
+            var finishes = (IList)Field(Call(board, "Drain", System.Diagnostics.Stopwatch.GetTimestamp()), "Finishes");
+            Check(finishes.Count == 2 && finishes[0] == first && (byte)Field(first, "Kind") == 2 &&
+                (byte)Field(finishes[1], "Kind") == 1 && (uint)Field(finishes[1], "Round") > (uint)Field(first, "Round"),
+                "boss DPS outcome hook");
+        } finally { Call(server, "Clear"); }
+        object RoundTrip(object value) {
+            var packet = Activator.CreateInstance(packetType);
+            Call(value,"WriteData",packet);
+            var read = Activator.CreateInstance(packetType,new object[]{Call(packet,"ToArray")});
+            var copy = Activator.CreateInstance(value.GetType(),true);
+            Call(copy,"ReadData",read);
+            return copy;
+        }
+        var begin = Activator.CreateInstance(asm.GetType("SSMP.Game.BossDpsWire+Begin",true));
+        AccessTools.Field(begin.GetType(),"Scene").SetValue(begin,"Tut_03");
+        AccessTools.Field(begin.GetType(),"Flag").SetValue(begin,"defeatedMossMother");
+        AccessTools.Field(begin.GetType(),"Round").SetValue(begin,9u);
+        var beginRead = RoundTrip(begin);
+        Check((string)Field(beginRead,"Scene") == "Tut_03" && (string)Field(beginRead,"Flag") == "defeatedMossMother" &&
+            (uint)Field(beginRead,"Round") == 9u, "boss DPS begin roundtrip");
+        var report = Activator.CreateInstance(asm.GetType("SSMP.Game.BossDpsWire+Report",true));
+        AccessTools.Field(report.GetType(),"Scene").SetValue(report,"Tut_03");
+        AccessTools.Field(report.GetType(),"Round").SetValue(report,9u);
+        AccessTools.Field(report.GetType(),"Damage").SetValue(report,1234L);
+        AccessTools.Field(report.GetType(),"Hits").SetValue(report,12u);
+        AccessTools.Field(report.GetType(),"Final").SetValue(report,true);
+        var reportRead = RoundTrip(report);
+        Check((long)Field(reportRead,"Damage") == 1234L && (uint)Field(reportRead,"Hits") == 12u &&
+            (bool)Field(reportRead,"Final"), "boss DPS report roundtrip");
+        VerifyQueuedFinals(asm, packetType, report.GetType());
+        Check(true, "boss DPS queued finals");
+        var result = Activator.CreateInstance(asm.GetType("SSMP.Game.BossDpsWire+Result",true));
+        AccessTools.Field(result.GetType(),"Scene").SetValue(result,"Tut_03");
+        AccessTools.Field(result.GetType(),"Flag").SetValue(result,"defeatedMossMother");
+        AccessTools.Field(result.GetType(),"Round").SetValue(result,9u);
+        AccessTools.Field(result.GetType(),"Kind").SetValue(result,(byte)1);
+        AccessTools.Field(result.GetType(),"Duration").SetValue(result,12.5f);
+        var entries = (IList)Field(result,"Entries");
+        var entryType = asm.GetType("SSMP.Game.BossDpsWire+ResultEntry",true);
+        var entry = Activator.CreateInstance(entryType,true);
+        AccessTools.Field(entryType,"Id").SetValue(entry,(ushort)2);
+        AccessTools.Field(entryType,"Name").SetValue(entry,"织梦者A5");
+        AccessTools.Field(entryType,"Damage").SetValue(entry,4321L);
+        AccessTools.Field(entryType,"Hits").SetValue(entry,21u);
+        entries.Add(entry);
+        var resultRead = RoundTrip(result);
+        var readEntries = (IList)Field(resultRead,"Entries");
+        Check(readEntries.Count == 1 && (string)Field(readEntries[0],"Name") == "织梦者A5" &&
+            (long)Field(readEntries[0],"Damage") == 4321L && (float)Field(resultRead,"Duration") == 12.5f,
+            "boss DPS result roundtrip");
+        var rules = asm.GetType("SSMP.Game.BossDpsRules",true);
+        Check((bool)AccessTools.Method(rules,"IsBoss").Invoke(null,new object[]{"Dancer A|Dancer B","Dancer B(Clone)","Root/Dancer B(Clone)"}) &&
+            !(bool)AccessTools.Method(rules,"IsBoss").Invoke(null,new object[]{"Dancer A","Dancer B","Root/Dancer B"}),
+            "boss DPS body matching");
+        var dpsEntryType = asm.GetType("SSMP.Game.BossDpsEntry",true);
+        var listType = typeof(List<>).MakeGenericType(dpsEntryType);
+        var list = (IList)Activator.CreateInstance(listType);
+        var e1 = Activator.CreateInstance(dpsEntryType,true);
+        AccessTools.Field(dpsEntryType,"Id").SetValue(e1,(ushort)1);
+        AccessTools.Field(dpsEntryType,"Name").SetValue(e1,"织梦者A5");
+        AccessTools.Field(dpsEntryType,"Damage").SetValue(e1,300L);
+        AccessTools.Field(dpsEntryType,"Hits").SetValue(e1,10u);
+        var e2 = Activator.CreateInstance(dpsEntryType,true);
+        AccessTools.Field(dpsEntryType,"Id").SetValue(e2,(ushort)2);
+        AccessTools.Field(dpsEntryType,"Name").SetValue(e2,"小骑士2");
+        AccessTools.Field(dpsEntryType,"Damage").SetValue(e2,100L);
+        AccessTools.Field(dpsEntryType,"Hits").SetValue(e2,4u);
+        list.Add(e2); list.Add(e1);
+        var lines = (IList)AccessTools.Method(rules,"ChatLines").Invoke(null,new object[]{(byte)1,2.0,list});
+        Check(lines.Count == 3 && ((string)lines[0]).Contains("全队伤害 400") && ((string)lines[1]).StartsWith("#1 织梦者A5") &&
+            ((string)lines[1]).Contains("占比 75.0%"), "boss DPS settlement lines");
+    }
+
+    private void CaptureDps(Assembly asm) {
+        var panel = Activator.CreateInstance(asm.GetType("SSMP.Game.BossDpsPanel",true), true);
+        var entryType = asm.GetType("SSMP.Game.BossDpsEntry",true);
+        var listType = typeof(List<>).MakeGenericType(entryType);
+        var list = (IList)Activator.CreateInstance(listType);
+        var cap = (int)asm.GetType("SSMP.CoopLimit").GetField("Total").GetRawConstantValue();
+        var names = new[]{"霜冠", "绯印", "青藤", "流焰", "星月"}.Take(cap)
+            .Select(prefix => prefix + "一二三四五六七八九十一二三四五六七八").ToArray();
+        for (ushort id = 1; id <= cap; id++) {
+            var name = names[id-1];
+            long damage = id == cap ? 0 : (cap-id) * 100;
+            uint hits = (uint)(damage / 10);
+            var entry = Activator.CreateInstance(entryType,true);
+            AccessTools.Field(entryType,"Id").SetValue(entry,id);
+            AccessTools.Field(entryType,"Name").SetValue(entry,name);
+            AccessTools.Field(entryType,"Damage").SetValue(entry,damage);
+            AccessTools.Field(entryType,"Hits").SetValue(entry,hits);
+            list.Add(entry);
+        }
+        Call(panel,"Show",(byte)1,48.6,list);
+        Canvas.ForceUpdateCanvases();
+        var root = (RectTransform)Field(panel,"_root");
+        var body = (Text)Field(panel, "_body");
+        bool Fits(string title) {
+            Canvas.ForceUpdateCanvases();
+            var lines = body.text.Split('\n');
+            return root.gameObject.activeSelf && root.GetComponentsInChildren<Text>().Any(t=>t.text==title) &&
+                lines.Length == cap+1 && names.Select((name, i) => lines[i+1].Contains(name) &&
+                    lines[i+1].Contains("伤害") && lines[i+1].Contains("DPS") && lines[i+1].Contains("占比")).All(ok=>ok) &&
+                body.cachedTextGenerator.lineCount == cap+1 && body.preferredHeight <= root.rect.height-76;
+        }
+        Check(Fits("首领战胜利"), "boss DPS panel layout");
+        var victory = body.text;
+        Call(panel,"Show",(byte)2,48.6,list);
+        Check(Fits("首领战失败（团灭）") && body.text == victory, "boss DPS full roster wipe");
+        var canvas = root.GetComponentInParent<Canvas>().rootCanvas;
+        var original = (canvas.renderMode, canvas.worldCamera, canvas.planeDistance);
+        var camera = new GameObject("DPS proof").AddComponent<Camera>();
+        camera.enabled = false;
+        camera.orthographic = true;
+        camera.clearFlags = CameraClearFlags.SolidColor;
+        camera.backgroundColor = new Color32(20, 19, 31, 255);
+        camera.cullingMask = 1 << canvas.gameObject.layer;
+        var prior = RenderTexture.active;
+        var target = RenderTexture.GetTemporary(Screen.width, Screen.height, 24);
+        var image = new Texture2D(target.width, target.height, TextureFormat.RGB24, false);
+        try {
+            camera.targetTexture = target;
+            canvas.renderMode = RenderMode.ScreenSpaceCamera;
+            canvas.worldCamera = camera;
+            canvas.planeDistance = 1;
+            Canvas.ForceUpdateCanvases();
+            camera.Render();
+            RenderTexture.active = target;
+            image.ReadPixels(new Rect(0,0,target.width,target.height),0,0);
+            image.Apply();
+            System.IO.File.WriteAllBytes(System.IO.Path.Combine(Paths.GameRootPath,"dps-sample.png"),image.EncodeToPNG());
+        } finally {
+            canvas.worldCamera = original.worldCamera;
+            canvas.planeDistance = original.planeDistance;
+            canvas.renderMode = original.renderMode;
+            RenderTexture.active = prior;
+            camera.targetTexture = null;
+            RenderTexture.ReleaseTemporary(target);
+            Destroy(camera.gameObject);
+            Destroy(image);
+            Call(panel,"Clear");
         }
     }
 
@@ -577,31 +1109,6 @@ public class Probe : BaseUnityPlugin {
         Call(arrival,"ReadData",wire);
         Check((bool)Get(arrival,"IsReliable") && (byte)Get(arrival,"SkinId") == 248 && (ushort)Get(arrival,"Id") == 17 &&
             (string)Get(arrival,"Username") == "后到", "reliable outfit arrival roundtrip");
-    }
-
-    // Synthetic overlay on a plain background. This tests layout, not a live connection.
-    private void VerifyPartyPresentation(Assembly asm, string[] names) {
-        var view = Activator.CreateInstance(asm.GetType("SSMP.Game.PartyStatusPanel",true), true);
-        var wheel = Activator.CreateInstance(asm.GetType("SSMP.Game.SignalDisplay",true), true);
-        var client = asm.GetType("SSMP.Game.Client.ClientPlayerData",true);
-        var guide = Activator.CreateInstance(asm.GetType("SSMP.Game.Client.PartyGuide",true),true);
-        string[] states = {"同房", "待救援", "异地", "换房中"};
-        for (var i=0; i<names.Length-1; i++) {
-            var player = Activator.CreateInstance(client,true);
-            client.GetProperty("Id").SetValue(player,(ushort)(i+1));
-            client.GetProperty("Username").SetValue(player,names[i+1]);
-            Call(view,"Show",i,player,i==1 ? 0x04000500u : i==3 ? 0x01000000u : 0x00000503u,
-                states[i],false,i==1,i==1 ? Vector2.down : Vector2.zero);
-            Call(guide,"ShowRadar",(ushort)(i+1),names[i+1],new Vector2(17*(i%2==0 ? 1 : -1),12*(i<2 ? 1 : -1)));
-        }
-        Call(wheel,"Wheel",true,Enum.Parse(asm.GetType("SSMP.Game.SignalKind",true),"Help"),false);
-        var radial = (RectTransform)Field(wheel,"_root");
-        radial.gameObject.SetActive(true);
-        Canvas.ForceUpdateCanvases();
-        var rows = (RectTransform)Field(view,"_root");
-        Check(rows.childCount == names.Length-1 && rows.GetComponentsInChildren<Text>().Any(t=>t.text=="待救援") &&
-            rows.GetComponentsInChildren<Text>().Any(t=>t.text=="3/5"), "party status masks and rescue hint");
-        Check(radial.GetComponentsInChildren<Text>().Any(t=>t.text.Contains("帮帮我")), "party signal wheel labels");
     }
 
     private void VerifyRally(Assembly asm, object settings, Type packetType) {
@@ -654,11 +1161,12 @@ public class Probe : BaseUnityPlugin {
         Set("X",1f); Set("Flag","defeatedMossMother@Menu_Title");
         Check(Call(notice,"ValidScene")==null,"boss rally ignores unlisted destination");
         var five = (int)asm.GetType("SSMP.CoopLimit").GetField("Total").GetRawConstantValue() == 5;
-        Check(!(bool)Get(settings,"DoubleMobHealth") && (bool)Get(settings,"RallyAtBoss") != five &&
-            (bool)Get(settings,"BossWaitRule") != five && (byte)Get(settings,"RebindsPerFight") == (five ? 2 : 1) &&
+        Check(!(bool)Get(settings,"DoubleMobHealth") && (bool)Get(settings,"RallyAtBoss") &&
+            (bool)Get(settings,"BossWaitRule") && (byte)Get(settings,"RebindsPerFight") == (five ? 2 : 1) &&
             (bool)Get(settings,"RebindEnabled") && (bool)Get(settings,"KeepLadders") && !(bool)Get(settings,"DynamicDifficulty") &&
-            (byte)Get(settings,"BossHealthFixed") == 0 && (byte)Get(settings,"BossHealthPerPlayer") == 50,
-            five ? "free exploration B defaults" : "classic 4P defaults");
+            (byte)Get(settings,"BossHealthFixed") == 0 && (byte)Get(settings,"BossHealthPerPlayer") == (five ? 75 : 50),
+            five ? "scheme A five-player defaults" : "classic 4P defaults");
+        VerifyDps(asm, packetType);
         settings.GetType().GetProperty("DoubleMobHealth").SetValue(settings,true);
         settings.GetType().GetProperty("RallyAtBoss").SetValue(settings,false);
         settings.GetType().GetProperty("DynamicDifficulty").SetValue(settings,true);

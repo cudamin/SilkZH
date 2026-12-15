@@ -272,7 +272,7 @@ internal sealed class MultiplayerMenu {
 
     /// <summary>What a screen says about invite codes while they can't be used (checking, update required, offline).</summary>
     private string? StatusFor(GameScreen screen) {
-        if (screen == _view) return "仅影响自己的画面。自动模式会在战斗时精简队伍信息。";
+        if (screen == _view) return "队友身影和特效的设置仅影响自己的画面。";
         if (screen == _rules) return _options.Summary();
         if (screen == _main) return SteamManager.IsInitialized
             ? "Steam 已连接。与其他平台的好友联机，请使用邀请码或 IP 直连。"

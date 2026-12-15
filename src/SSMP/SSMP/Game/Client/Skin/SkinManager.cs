@@ -1,5 +1,8 @@
+using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Reflection.Emit;
+using HarmonyLib;
 using SSMP.Hooks;
 using UnityEngine;
 using Logger = SSMP.Logging.Logger;
@@ -10,6 +13,8 @@ namespace SSMP.Game.Client.Skin;
 /// Class that manages skins for player objects.
 /// </summary>
 internal class SkinManager {
+    private readonly Harmony _wings = new("silkbound.ssmp.zh.wings");
+
     /// <summary>
     /// Dictionary mapping skin IDs to PlayerSkin objects that store all relevant textures.
     /// </summary>
@@ -38,6 +43,12 @@ internal class SkinManager {
         // Only when the local player object is created can we retrieve the default materials from it,
         // so we register this on HeroController Start
         CustomHooks.HeroControllerStartAction += HeroControllerOnStart;
+        try {
+            _wings.Patch(AccessTools.Method(typeof(HeroController), "DoDoubleJump"),
+                transpiler: new HarmonyMethod(typeof(SkinManager), nameof(PaintFeatherBurst)));
+        } catch (Exception e) {
+            Logger.Warn($"Could not register double jump outfits: {e.Message}");
+        }
     }
 
     /// <summary>
@@ -45,7 +56,28 @@ internal class SkinManager {
     /// </summary>
     public void DeregisterHooks() {
         CustomHooks.HeroControllerStartAction -= HeroControllerOnStart;
+        _wings.UnpatchSelf();
     }
+
+    // The local jump discards the pool result. Paint that exact instance before
+    // the pop, leaving the separate Brolly Spike spawn and all other pools alone.
+    private static IEnumerable<CodeInstruction> PaintFeatherBurst(IEnumerable<CodeInstruction> instructions) {
+        var prefab = AccessTools.Field(typeof(HeroController), nameof(HeroController.doubleJumpEffectPrefab));
+        var spawn = ((Func<GameObject, Transform, Vector3, GameObject>)ObjectPoolExtensions.Spawn).Method;
+        bool feathers = false, hooked = false;
+        foreach (var code in instructions) {
+            yield return code;
+            if (Equals(code.operand, prefab)) feathers = true;
+            if (!feathers || !Equals(code.operand, spawn) || hooked) continue;
+            hooked = true;
+            yield return new CodeInstruction(OpCodes.Dup);
+            yield return new CodeInstruction(OpCodes.Ldarg_0);
+            yield return new CodeInstruction(OpCodes.Call, AccessTools.Method(typeof(SkinManager), nameof(PaintLocalWings)));
+        }
+        if (!hooked) Logger.Warn("Double jump feather spawn not found, keeping the original effect");
+    }
+
+    private static void PaintLocalWings(GameObject effect, Component hero) => WingPaint.Assign(effect, hero.gameObject);
 
     /// <summary>
     /// Callback method for when the HeroController is started so we can store the default skin and initialize sprites.

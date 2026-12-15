@@ -56,23 +56,10 @@ internal static class SignalWire {
     }
 
     internal static void RegisterClient(ClientAddon addon, IClientApi api) {
-        var net = api.NetClient;
-        var sender = net.GetNetworkSender<Message>(addon);
-        var receiver = net.GetNetworkReceiver<Message>(addon, _ => new PacketDataCollection<Notice>());
-        var client = new SignalClient(api.ClientManager, (kind, number, scene) => {
-            if (!net.IsConnected || !addon.Id.HasValue) return;
-            try {
-                sender.SendSingleData(Message.Signal, new Request { Kind = kind, Number = number, Scene = scene });
-            } catch (InvalidOperationException) when (!net.IsConnected || !addon.Id.HasValue) {
-                // The connection closed between checking it and enqueueing the request.
-            }
-        });
-        // SSMP dispatches each element of the collection on Unity's main thread.
-        receiver.RegisterPacketHandler<Notice>(Message.Signal, notice => {
-            if (!net.IsConnected || !addon.Id.HasValue || notice.Number == 0 ||
-                !SignalRules.Valid(notice.Kind, notice.Scene, notice.X, notice.Y)) return;
-            client.Receive(notice.Source, notice.Own, notice.Kind, notice.Number, notice.Scene, notice.X, notice.Y);
-        });
+        // Older peers can still exchange signals through this host. Decode their notices
+        // to preserve the packet layout without binding any local controls or showing a wheel.
+        var receiver = api.NetClient.GetNetworkReceiver<Message>(addon, _ => new PacketDataCollection<Notice>());
+        receiver.RegisterPacketHandler<Notice>(Message.Signal, static _ => { });
     }
 
     internal static void RegisterServer(ServerAddon addon, IServerApi api) {

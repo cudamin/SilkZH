@@ -28,6 +28,12 @@ internal sealed class FacePaint : MonoBehaviour {
     private byte _id;
     private bool _failed;
 
+    /// <summary>The party outfit currently painted on this figure, or 0 for the vanilla look.</summary>
+    public byte OutfitId => _id;
+
+    // Pooled effects can already have been reparented away from this figure.
+    public event Action? OutfitCleared;
+
     public static bool Assign(GameObject player, byte id) {
         var paint = player.GetComponent<FacePaint>();
         if (!PartyOutfits.Contains(id)) {
@@ -161,6 +167,7 @@ internal sealed class FacePaint : MonoBehaviour {
     }
 
     private void ResetFrames() {
+        OutfitCleared?.Invoke();
         Restore();
         foreach (var texture in _frames.Values) Destroy(texture);
         _frames.Clear();

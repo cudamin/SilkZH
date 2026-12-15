@@ -1212,128 +1212,52 @@ internal class ClientManager : IClientManager {
     /// </summary>
     /// <param name="update">The <see cref="ServerSettingsUpdate"/> packet data.</param>
     private void OnServerSettingsUpdated(ServerSettingsUpdate update) {
-        var displayNamesChanged = false;
-        var alwaysShowMapChanged = false;
-        var onlyCompassChanged = false;
-        var teamsChanged = false;
-
         var newServerSettings = update.ServerSettings;
+        var displayNamesChanged = _serverSettings.DisplayNames != newServerSettings.DisplayNames;
+        var mapRulesChanged = _serverSettings.AlwaysShowMapIcons != newServerSettings.AlwaysShowMapIcons ||
+            _serverSettings.OnlyBroadcastMapIconWithCompass != newServerSettings.OnlyBroadcastMapIconWithCompass;
+        var teamsChanged = _serverSettings.TeamsEnabled != newServerSettings.TeamsEnabled;
 
-        // Check whether the PvP state changed
+        // Applying a room preset can change several rules at once. Keep the details in the log.
+        // Explicit command replies and live rally invitations have their own delivery paths.
         if (_serverSettings.IsPvpEnabled != newServerSettings.IsPvpEnabled) {
-            var message = $"PvP is now {(newServerSettings.IsPvpEnabled ? "enabled" : "disabled")}";
-
-            UiManager.InternalChatBox.AddMessage($"玩家对战（PvP）现已{(newServerSettings.IsPvpEnabled ? "启用" : "禁用")}。");
-            Logger.Info(message);
+            Logger.Info($"PvP is now {(newServerSettings.IsPvpEnabled ? "enabled" : "disabled")}");
         }
-
-        // Check whether item sharing changed
         if (_serverSettings.ItemSharing != newServerSettings.ItemSharing) {
-            var message = $"Item sharing is now {(newServerSettings.ItemSharing ? "on" : "off")}";
-
-            UiManager.InternalChatBox.AddMessage($"物品共享现已{(newServerSettings.ItemSharing ? "开启" : "关闭")}。");
-            Logger.Info(message);
+            Logger.Info($"Item sharing is now {(newServerSettings.ItemSharing ? "on" : "off")}");
         }
-
-        // Report the effective rule, ignoring edits to a bonus masked by another mode.
         if (PartyRules.BossHealth(_serverSettings) != PartyRules.BossHealth(newServerSettings)) {
-            var message = $"从下一战起，{PartyRules.BossHealth(newServerSettings)}。";
-            UiManager.InternalChatBox.AddMessage(message);
-            Logger.Info(message);
+            Logger.Info(PartyRules.BossHealth(newServerSettings));
         }
-
-        if (_serverSettings.DoubleMobHealth != newServerSettings.DoubleMobHealth)
-            UiManager.InternalChatBox.AddMessage($"进入新房间后，小怪血量为 {(newServerSettings.DoubleMobHealth ? "2" : "1.5")} 倍。");
-        var invite = PartyRules.Assembly(newServerSettings) == AssemblyMode.Invite;
-        if (_serverSettings.RallyAtBoss != newServerSettings.RallyAtBoss ||
-            (PartyRules.Assembly(_serverSettings) == AssemblyMode.Invite) != invite)
-            UiManager.InternalChatBox.AddMessage(invite ? "首领战改为邀请集合。按 F6 前往，F7 留下。" :
-                newServerSettings.RallyAtBoss ? "首领战自动集合已开启。" : "首领战集合已关闭。");
-
-        if (_serverSettings.BossWaitRule != newServerSettings.BossWaitRule) {
-            var message = newServerSettings.BossWaitRule
-                ? "Bosses now wait until everyone is in the arena"
-                : "Bosses no longer wait for everyone";
-
-            UiManager.InternalChatBox.AddMessage(newServerSettings.BossWaitRule
-                ? "首领现在会等待所有玩家进入竞技场。"
-                : "首领不再等待所有玩家进入竞技场。");
-            Logger.Info(message);
+        if (_serverSettings.DoubleMobHealth != newServerSettings.DoubleMobHealth) {
+            Logger.Info($"Mob health multiplier: {(newServerSettings.DoubleMobHealth ? "2" : "1.5")}");
         }
-
-        // Check whether the always show map icons state changed
-        if (_serverSettings.AlwaysShowMapIcons != newServerSettings.AlwaysShowMapIcons) {
-            alwaysShowMapChanged = true;
-
-            var message =
-                $"Map icons are now{(newServerSettings.AlwaysShowMapIcons ? "" : " not")} always visible";
-
-            UiManager.InternalChatBox.AddMessage(
-                $"地图图标现{(newServerSettings.AlwaysShowMapIcons ? "始终显示" : "不再始终显示")}。"
-            );
-            Logger.Info(message);
+        if (PartyRules.Assembly(_serverSettings) != PartyRules.Assembly(newServerSettings)) {
+            Logger.Info($"Boss assembly mode: {PartyRules.Assembly(newServerSettings)}");
         }
-
-        // Check whether the wayward compass broadcast state changed
-        if (_serverSettings.OnlyBroadcastMapIconWithCompass !=
-            newServerSettings.OnlyBroadcastMapIconWithCompass) {
-            onlyCompassChanged = true;
-
-            var message =
-                $"Map icons are {(newServerSettings.OnlyBroadcastMapIconWithCompass ? "now only" : "not")} broadcast when wearing the Wayward Compass charm";
-
-            UiManager.InternalChatBox.AddMessage(newServerSettings.OnlyBroadcastMapIconWithCompass
-                ? "只有装备流浪指南针护符时才会广播地图图标。"
-                : "地图图标不再受装备流浪指南针护符的限制。");
-            Logger.Info(message);
+        if (mapRulesChanged) {
+            Logger.Info($"Map icons: always={newServerSettings.AlwaysShowMapIcons}, compass={newServerSettings.OnlyBroadcastMapIconWithCompass}");
         }
-
-        // Check whether the display names setting changed
-        if (_serverSettings.DisplayNames != newServerSettings.DisplayNames) {
-            displayNamesChanged = true;
-
-            var message = $"Names are {(newServerSettings.DisplayNames ? "now" : "no longer")} displayed";
-
-            UiManager.InternalChatBox.AddMessage(
-                $"玩家名称现{(newServerSettings.DisplayNames ? "会" : "不再")}显示。"
-            );
-            Logger.Info(message);
+        if (displayNamesChanged) {
+            Logger.Info($"Names are {(newServerSettings.DisplayNames ? "now" : "no longer")} displayed");
         }
-
-        // Check whether the teams enabled setting changed
-        if (_serverSettings.TeamsEnabled != newServerSettings.TeamsEnabled) {
-            teamsChanged = true;
-
-            var message = $"Teams are {(newServerSettings.TeamsEnabled ? "now" : "no longer")} enabled";
-
-            UiManager.InternalChatBox.AddMessage(
-                $"队伍系统现{(newServerSettings.TeamsEnabled ? "已启用" : "已禁用")}。"
-            );
-            Logger.Info(message);
+        if (teamsChanged) {
+            Logger.Info($"Teams are {(newServerSettings.TeamsEnabled ? "now" : "no longer")} enabled");
         }
 
         // Update the settings so callbacks can read updated values
         _serverSettings.SetAllProperties(newServerSettings);
 
-        // Only update the player manager if the either PvP or body damage have been changed
         if (displayNamesChanged) {
             _playerManager.OnServerSettingsUpdated(displayNamesChanged);
         }
 
-        if (alwaysShowMapChanged || onlyCompassChanged) {
-            if (_serverSettings is { AlwaysShowMapIcons: false, OnlyBroadcastMapIconWithCompass: false }) {
-                _mapManager.RemoveAllIcons();
-            }
+        if (mapRulesChanged && !_serverSettings.AlwaysShowMapIcons && !_serverSettings.OnlyBroadcastMapIconWithCompass) {
+            _mapManager.RemoveAllIcons();
         }
 
-        // If the teams setting changed, we invoke the registered event handler if they exist
-        if (teamsChanged) {
-            // If the team setting was disabled, we reset all teams and call the event
-            if (!_serverSettings.TeamsEnabled) {
-                _playerManager.ResetAllTeams();
-            }
-
-            // _uiManager.OnTeamSettingChange();
+        if (teamsChanged && !_serverSettings.TeamsEnabled) {
+            _playerManager.ResetAllTeams();
         }
     }
 
