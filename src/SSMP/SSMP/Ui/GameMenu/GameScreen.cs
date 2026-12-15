@@ -49,8 +49,6 @@ internal sealed class GameScreen {
         public InputField? Field;
         public MenuOptionHorizontal? Choice;
 
-        public bool IsPlayerList;
-
         /// <summary>A hidden text row's value (the field shows "Hidden" while it is not edited).</summary>
         public string? Kept;
     }
@@ -270,8 +268,8 @@ internal sealed class GameScreen {
         return (root, button, valueText);
     }
 
-    /// <summary>A row that shows a label and a value and cannot be selected (the waiting room's names, its status).</summary>
-    public GameObject AddLine(string label, string value) {
+    /// <summary>A non-selectable option row for the waiting room's names or status.</summary>
+    private GameObject AddLine(string label) {
         var root = NewRow(_choiceTemplate, label);
         var choice = root.GetComponentInChildren<MenuOptionHorizontal>(true);
         var valueText = choice.optionText;
@@ -280,17 +278,36 @@ internal sealed class GameScreen {
         foreach (var setting in root.GetComponentsInChildren<MenuSetting>(true)) Object.DestroyImmediate(setting);
         Object.DestroyImmediate(choice);
         StripLocalisation(root);
-        SetLabel(root, label, value.Length > 0);
-        valueText.text = value;
-        return Add(new Row(root, label, null) {
-            Value = valueText,
-            IsPlayerList = label == "Players"
-        });
+        SetLabel(root, label, false);
+        valueText.text = "";
+        return Add(new Row(root, label, null) { Value = valueText });
+    }
+
+    public GameObject AddPlayerList() {
+        var root = AddLine("Players");
+        var text = RowOf(root).Value!;
+        // The single-line option template uses a trailing newline and negative spacing to align its value.
+        Object.DestroyImmediate(text.GetComponent<FixVerticalAlign>());
+        text.lineSpacing = 1.2f;
+        text.alignment = TextAnchor.MiddleRight;
+        text.horizontalOverflow = HorizontalWrapMode.Overflow;
+        text.verticalOverflow = VerticalWrapMode.Overflow;
+        text.supportRichText = false;
+        return root;
+    }
+
+    public void SetPlayerList(GameObject root, IReadOnlyList<string> names) {
+        var text = RowOf(root).Value!;
+        text.text = string.Join("\n", names);
+        var height = Mathf.Max(60f, Mathf.Ceil(text.preferredHeight));
+        ((RectTransform) root.transform).SetSizeWithCurrentAnchors(RectTransform.Axis.Vertical, height);
+        var layout = root.GetComponent<LayoutElement>() ?? root.AddComponent<LayoutElement>();
+        layout.minHeight = layout.preferredHeight = height;
     }
 
     /// <summary>A line of text in the game's description font, centred, not selectable (the waiting room's status).</summary>
     public GameObject AddNote(string text) {
-        var root = AddLine(text, "");
+        var root = AddLine(text);
         var label = root.GetComponentsInChildren<Text>(true).First(t => t.name is "Menu Option Label" or "Label");
         label.font = _message.font;
         label.fontSize = _message.fontSize;
@@ -313,50 +330,8 @@ internal sealed class GameScreen {
             var index = Array.IndexOf(r.Choice!.optionList, value);
             if (index >= 0) r.Choice.SetOptionTo(index);
         } else if (r.Value) {
-            if (r.IsPlayerList) {
-                SetPlayerList(r, value);
-            } else {
-                r.Value!.text = value;
-            }
+            r.Value!.text = value;
         }
-    }
-
-    /// <summary>Gives the waiting-room names their own full-width lines so long names do not run together or clip.</summary>
-    private static void SetPlayerList(Row row, string value) {
-        var names = value.Split('、', StringSplitOptions.RemoveEmptyEntries);
-        var lineHeight = row.Value!.fontSize + 7f;
-        var labelHeight = row.Value.fontSize + 10f;
-        var height = System.Math.Max(44f, labelHeight + names.Length * lineHeight + 8f);
-        var rootRect = (RectTransform) row.Root.transform;
-        rootRect.SetSizeWithCurrentAnchors(RectTransform.Axis.Vertical, height);
-        var layout = row.Root.GetComponent<LayoutElement>() ?? row.Root.AddComponent<LayoutElement>();
-        layout.minHeight = layout.preferredHeight = height;
-
-        var label = row.Root.GetComponentsInChildren<Text>(true)
-            .First(t => t.name is "Menu Option Label" or "Label");
-        var labelRect = label.rectTransform;
-        labelRect.anchorMin = new Vector2(0.04f, 1f);
-        labelRect.anchorMax = new Vector2(0.96f, 1f);
-        labelRect.pivot = new Vector2(0.5f, 1f);
-        labelRect.anchoredPosition = new Vector2(0f, -2f);
-        labelRect.sizeDelta = new Vector2(0f, labelHeight);
-        label.alignment = TextAnchor.MiddleLeft;
-        label.horizontalOverflow = HorizontalWrapMode.Overflow;
-        label.verticalOverflow = VerticalWrapMode.Overflow;
-
-        var valueText = row.Value;
-        valueText.text = string.Join("\n", names);
-        var valueRect = valueText.rectTransform;
-        valueRect.SetParent(rootRect, false);
-        valueRect.anchorMin = new Vector2(0.04f, 1f);
-        valueRect.anchorMax = new Vector2(0.96f, 1f);
-        valueRect.pivot = new Vector2(0.5f, 1f);
-        valueRect.anchoredPosition = new Vector2(0f, -labelHeight);
-        valueRect.sizeDelta = new Vector2(0f, height - labelHeight);
-        valueText.alignment = TextAnchor.UpperCenter;
-        valueText.horizontalOverflow = HorizontalWrapMode.Wrap;
-        valueText.verticalOverflow = VerticalWrapMode.Overflow;
-        if (valueText.GetComponent<FixVerticalAlign>() is { } align) Object.DestroyImmediate(align);
     }
 
     /// <summary>New choices for a left/right row (the Lobby choices follow the Connection), this one picked.</summary>
@@ -365,6 +340,8 @@ internal sealed class GameScreen {
         if (!r.Choice) return;
         r.Choice!.SetOptionList(options);
         r.Choice.SetOptionTo(Mathf.Clamp(index, 0, options.Length - 1));
+        // Refreshing a group of dependent rows is not a new user gesture.
+        if (row.TryGetComponent<ChoiceWatch>(out var watch)) watch.Last = r.Choice.selectedOptionIndex;
     }
 
     /// <summary>A row's label (a line's text).</summary>

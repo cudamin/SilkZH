@@ -125,6 +125,9 @@ internal class WaitingRoomPanel : IComponent {
     /// <summary>(Silkbound) Whether it was shown for the host (Start and the host's line).</summary>
     public bool IsHost { get; private set; }
 
+    private byte _outfit;
+    public string StatusLine => GameMenu.MenuChoices.StatusLine(IsHost, _outfit);
+
     /// <summary>(Silkbound) Raised when it is shown or hidden and when its names change: the game-style menu redraws.</summary>
     public event Action? Changed;
 
@@ -143,11 +146,11 @@ internal class WaitingRoomPanel : IComponent {
     /// <summary>Shows the panel: Start and the host's line for the host, the waiting line for the others.</summary>
     public void Show(bool isHost) {
         _startButton.SetActive(isHost);
-        _lineText.text = GameMenu.MenuChoices.StatusLine(isHost);
+        IsHost = isHost;
+        _lineText.text = StatusLine;
         _activeSelf = true;
         // (Silkbound) drawn only while the panel it sits on is (the game-style menu shows its own waiting room)
         GameObject.SetActive(_componentGroup.IsActive());
-        IsHost = isHost;
         RefreshHeader();
         Changed?.Invoke();
     }
@@ -156,10 +159,17 @@ internal class WaitingRoomPanel : IComponent {
     public void Hide() {
         GameObject.SetActive(false);
         _activeSelf = false;
+        _outfit = 0;
         Changed?.Invoke();
     }
 
     /// <summary>Shows these names, one per line.</summary>
+    public void SetRoster(IReadOnlyList<string> names, byte outfit) {
+        _outfit = outfit;
+        _lineText.text = StatusLine;
+        SetPlayers(names);
+    }
+
     public void SetPlayers(IReadOnlyList<string> names) {
         _players.Clear();
         _players.AddRange(names);

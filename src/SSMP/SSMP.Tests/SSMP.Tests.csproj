@@ -10,6 +10,19 @@
     <!-- SSMP's Unity-free files, compiled here without the game. -->
     <ItemGroup>
         <Compile Include="..\SSMP\CoopLimit.cs" Link="Linked\CoopLimit.cs"/>
+        <Compile Include="..\SSMP\Game\PartyOutfits.cs" Link="Linked\PartyOutfits.cs"/>
+        <Compile Include="..\SSMP\Game\Client\Skin\MaskDesign.cs" Link="Linked\MaskDesign.cs"/>
+        <Compile Include="..\SSMP\Api\Server\IServerSettings.cs" Link="Linked\IServerSettings.cs"/>
+        <Compile Include="..\SSMP\Game\Settings\SettingAliasAttribute.cs" Link="Linked\SettingAliasAttribute.cs"/>
+        <Compile Include="..\SSMP\Ui\Menu\ModMenuSettingAttribute.cs" Link="Linked\ModMenuSettingAttribute.cs"/>
+        <Compile Include="..\SSMP\Game\Settings\ServerSettings.cs" Link="Linked\ServerSettings.cs"/>
+        <Compile Include="..\SSMP\Game\Settings\PartyRules.cs" Link="Linked\PartyRules.cs"/>
+        <Compile Include="..\SSMP\Game\PartyStatus\PartyStatusRules.cs" Link="Linked\PartyStatusRules.cs"/>
+        <Compile Include="..\SSMP\Game\Signals\SignalRules.cs" Link="Linked\SignalRules.cs"/>
+        <Compile Include="..\SSMP\Game\Client\PartyVisuals.cs" Link="Linked\PartyVisuals.cs"/>
+        <Compile Include="..\SSMP\Game\Client\Recovery\RecoveryRules.cs" Link="Linked\RecoveryRules.cs"/>
+        <Compile Include="..\SSMP\Game\Ladders\LadderRules.cs" Link="Linked\LadderRules.cs"/>
+        <Compile Include="..\SSMP\Game\Scaling\DynamicScalingRules.cs" Link="Linked\DynamicScalingRules.cs"/>
         <Compile Include="..\SSMP\Game\Server\Save\FirstJoinSave.cs" Link="Linked\FirstJoinSave.cs"/>
         <Compile Include="..\SSMP\Game\Client\Save\SaveKind.cs" Link="Linked\SaveKind.cs"/>
         <Compile Include="..\SSMP\Game\Client\Save\SaveSyncRules.cs" Link="Linked\SaveSyncRules.cs"/>
@@ -68,6 +81,7 @@
         <Compile Include="..\SSMP\Game\Client\Entity\Action\ScenePath.cs" Link="Linked\ScenePath.cs"/>
         <Compile Include="..\SSMP\Game\Client\Entity\Action\RegisterEventRules.cs" Link="Linked\RegisterEventRules.cs"/>
         <Compile Include="..\SSMP\Networking\Packet\Pieces.cs" Link="Linked\Pieces.cs"/>
+        <Compile Include="..\SSMP\Networking\Packet\Update\SceneOrder.cs" Link="Linked\SceneOrder.cs"/>
         <Compile Include="..\SSMP\Game\Client\WaitingRoom.cs" Link="Linked\WaitingRoom.cs"/>
         <Compile Include="..\SSMP\Game\Client\Economy\CoinPlan.cs" Link="Linked\CoinPlan.cs"/>
         <Compile Include="..\SSMP\Game\Client\Economy\CocoonRule.cs" Link="Linked\CocoonRule.cs"/>

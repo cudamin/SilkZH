@@ -92,6 +92,8 @@ internal abstract class UpdateManager<TOutgoing, TPacketId>
     /// </summary>
     private ushort _remoteSequence;
 
+    private SceneOrder _sceneOrder = new();
+
     /// <summary>
     /// Whether this update manager is actually updating and sending packets.
     /// </summary>
@@ -296,6 +298,7 @@ internal abstract class UpdateManager<TOutgoing, TPacketId>
 
         // Check for duplicate resend data using O(1) HashSet lookup
         packet.DropDuplicateResendData(_receivedSequences!);
+        packet.FilterSceneChanges(_sceneOrder);
 
         if (IsSequenceGreaterThan(sequence, _remoteSequence)) {
             _remoteSequence = sequence;
@@ -431,6 +434,7 @@ internal abstract class UpdateManager<TOutgoing, TPacketId>
             _receivedSequences?.Clear();
             _localSequence = 0;
             _remoteSequence = 0;
+            _sceneOrder = new SceneOrder();
             CurrentUpdatePacket = new TOutgoing();
 
             _rttTracker?.Reset();

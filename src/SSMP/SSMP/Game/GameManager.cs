@@ -41,10 +41,8 @@ internal class GameManager {
         var netServer = new NetServer(packetManager);
 
         var clientServerSettings = new ServerSettings();
-        if (modSettings.ServerSettings == null) {
-            modSettings.ServerSettings = new ServerSettings();
-        }
-        var serverServerSettings = modSettings.ServerSettings;
+        PartyPreferences.Load(modSettings);
+        var serverServerSettings = modSettings.HostRules();
 
         _uiManager = new UiManager(
             modSettings,
@@ -91,6 +89,8 @@ internal class GameManager {
         _serverManager.Initialize();
         _clientManager.Initialize(_serverManager);
         BossRally.Install(_clientManager);
+        Ladders.LadderKeeper.Install(_clientManager);
+        Scaling.DynamicScaling.Setup(_clientManager);
     }
 
     /// <summary>

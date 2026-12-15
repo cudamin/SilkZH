@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using SSMP.Logging;
 using SSMP.Networking.Packet.Data;
 
@@ -35,6 +36,18 @@ internal abstract class UpdatePacket<TPacketId> : BasePacket<TPacketId> where TP
     /// Resend addon packet data indexed by sequence number it originates from.
     /// </summary>
     private readonly Dictionary<ushort, Dictionary<byte, AddonPacketData>> _resendAddonPacketData = new();
+
+    // GetPacketData merges retries into the current batch, losing their original sequence.
+    // Resolve scene membership first, newest to oldest, without reordering other data.
+    public void FilterSceneChanges(SceneOrder order) {
+        FilterSceneChanges(NormalPacketData, order, order.Number(Sequence));
+        if (_resendPacketData.Count == 0) return;
+        foreach (var pair in _resendPacketData.OrderBy(p => (ushort) (Sequence - p.Key))) {
+            FilterSceneChanges(pair.Value, order, order.Number(pair.Key));
+        }
+    }
+
+    protected abstract void FilterSceneChanges(Dictionary<TPacketId, IPacketData> data, SceneOrder order, long number);
 
     /// <summary>
     /// Write header info into the given packet (sequence number, acknowledgement number and ack field).
@@ -204,10 +217,20 @@ internal abstract class UpdatePacket<TPacketId> : BasePacket<TPacketId> where TP
     /// </summary>
     /// <param name="lostPacket">The update packet instance that was lost.</param>
     public void SetLostReliableData(UpdatePacket<TPacketId> lostPacket) {
-        // Retrieve the lost packet data
-        var lostPacketData = lostPacket.GetPacketData();
+        // A lost retry still belongs to the original tick. Merging it under the
+        // carrier's sequence can turn an old leave into a new one after re-entry.
+        QueueReliableData(lostPacket.Sequence, lostPacket.NormalPacketData);
+        foreach (var (sequence, retry) in lostPacket._resendPacketData) {
+            QueueReliableData(sequence, retry);
+        }
 
-        // Finally, put the packet data dictionary in the resend dictionary keyed by its sequence number
+        QueueReliableAddons(lostPacket.Sequence, lostPacket.AddonPacketData);
+        foreach (var (sequence, retry) in lostPacket._resendAddonPacketData) {
+            QueueReliableAddons(sequence, retry);
+        }
+    }
+
+    private void QueueReliableData(ushort sequence, Dictionary<TPacketId, IPacketData> lostPacketData) {
         var reliablePacketData = CopyReliableDataDict(
             lostPacketData,
             t => NormalPacketData.ContainsKey(t)
@@ -251,10 +274,11 @@ internal abstract class UpdatePacket<TPacketId> : BasePacket<TPacketId> where TP
             }
         }
 
-        _resendPacketData[lostPacket.Sequence] = reliablePacketData;
+        if (reliablePacketData.Count > 0) _resendPacketData[sequence] = reliablePacketData;
+    }
 
-        // Retrieve the lost addon data
-        var lostAddonData = lostPacket.GetAddonPacketData();
+    private void QueueReliableAddons(ushort sequence, Dictionary<byte, AddonPacketData> lostAddonData) {
+        if (lostAddonData.Count == 0) return;
         // Create a new dictionary of addon data in which we store all reliable data from the lost packet
         // for all addons in the dictionary
         var toResendAddonData = new Dictionary<byte, AddonPacketData>();
@@ -276,7 +300,7 @@ internal abstract class UpdatePacket<TPacketId> : BasePacket<TPacketId> where TP
         }
 
         // Put the addon data dictionary in the resend dictionary keyed by its sequence number
-        _resendAddonPacketData[lostPacket.Sequence] = toResendAddonData;
+        _resendAddonPacketData[sequence] = toResendAddonData;
     }
 
     /// <summary>

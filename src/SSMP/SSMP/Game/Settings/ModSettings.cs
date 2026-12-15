@@ -72,9 +72,14 @@ internal class ModSettings : IModSettings {
     } = true;
 
     /// <summary>
-    /// (Silkbound) The colour of this player's dress, an index into DressColors (0: the game's own red).
+    /// Legacy preference kept for rollback. Joining a room never reads or overwrites it.
     /// </summary>
     public int DressColor { get; set; }
+
+    public byte PartyPanel { get; set; }
+    public byte PartyFade { get; set; }
+    public byte PartyEffects { get; set; }
+    public bool PartySignals { get; set; } = true;
 
     /// <summary>
     /// (Silkbound) Whether the invite code is shown in the waiting room and the pause menu (off: "Hidden", for streams).
@@ -102,6 +107,18 @@ internal class ModSettings : IModSettings {
     /// The last used server settings in a hosted server.
     /// </summary>
     public ServerSettings? ServerSettings { get; set; }
+
+    // Keep the old profile intact for four-player games and rollback. Copy other
+    // options (including item sharing) once, then remember the host's own changes.
+    public ServerSettings? FivePlayerRules { get; set; }
+
+    internal ServerSettings HostRules() {
+#if SILK_FIVE
+        return FivePlayerRules ??= PartyRules.FirstFivePlayerRoom(ServerSettings);
+#else
+        return ServerSettings ??= new ServerSettings();
+#endif
+    }
 
     /// <summary>
     /// (coop, 0.3.37) Whether a saved Rebind window of the old default (12 s) was moved to the new one (0: a down lasts

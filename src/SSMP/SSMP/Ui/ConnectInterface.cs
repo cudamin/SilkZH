@@ -184,7 +184,7 @@ internal class ConnectInterface {
     /// <summary>
     /// Label text for the player identification section.
     /// </summary>
-    private const string IdentityLabelText = "用户名";
+    private const string IdentityLabelText = "用户名　·　入房时自动分配造型";
 
     /// <summary>
     /// Placeholder text for the username input field.
@@ -306,12 +306,12 @@ internal class ConnectInterface {
     /// <summary>
     /// Error message when port input is invalid or missing.
     /// </summary>
-    private const string ErrorEnterValidPort = "连接失败：\n请输入有效端口";
+    private const string ErrorEnterValidPort = "连接失败：\n请输入 1 至 65535 之间的端口";
 
     /// <summary>
     /// Error message when hosting port is invalid.
     /// </summary>
-    private const string ErrorEnterValidPortHost = "创建房间失败：\n请输入有效端口";
+    private const string ErrorEnterValidPortHost = "创建房间失败：\n请输入 1 至 65535 之间的端口";
 
     /// <summary>
     /// Status message for successful connection.
@@ -812,25 +812,6 @@ internal class ConnectInterface {
             alignment: TextAnchor.MiddleLeft
         );
 
-        // (Silkbound) the dress colour, on the label's row at its right: each press the next colour, kept in the settings
-        // and sent with the next join
-        const float dressWidth = 150f;
-        var dressButton = new ButtonComponent(
-            _backgroundGroup,
-            new Vector2(InitialX + ContentWidth / 2f - dressWidth / 2f, currentY),
-            // a text taller than its button is not drawn at all: 18 fits the 26 the row has above the name input
-            new Vector2(dressWidth, 26f),
-            DressText(),
-            Resources.TextureManager.ButtonBg,
-            Resources.FontManager.UIFontRegular,
-            18
-        );
-        dressButton.SetOnPress(() => {
-            _modSettings.DressColor = Game.Client.Skin.DressColors.Next(_modSettings.DressColor);
-            _modSettings.Save();
-            dressButton.SetText(DressText());
-        });
-
         currentY -= LabelToInputSpacing;
 
         var usernameInput = new InputComponent(
@@ -847,9 +828,6 @@ internal class ConnectInterface {
 
         return usernameInput;
     }
-
-    /// <summary>(Silkbound) The dress button's text: the colour picked.</summary>
-    private string DressText() => "皮肤：" + MenuChoices.DressColor(Game.Client.Skin.DressColors.Name(_modSettings.DressColor));
 
     /// <summary>
     /// Creates the tab navigation buttons (Matchmaking, Steam, Direct IP).
@@ -2148,9 +2126,9 @@ internal class ConnectInterface {
     /// </summary>
     /// <param name="portString">The string to parse.</param>
     /// <param name="port">Output parameter containing the parsed port number.</param>
-    /// <returns>True if parsing succeeded and port is valid (non-zero), false otherwise.</returns>
+    /// <returns>True for a usable port in the range 1–65535.</returns>
     private static bool TryParsePort(string portString, out int port) {
-        return int.TryParse(portString, out port) && port != 0;
+        return int.TryParse(portString, out port) && port is >= 1 and <= ushort.MaxValue;
     }
 
     /// <summary>
@@ -2338,7 +2316,7 @@ internal class ConnectInterface {
         }
 
         if (Host(PartyEdition.Key) != PartyEdition.Revision)
-            return "连接失败：请和房主一起安装相同的简中增强版，确保小怪同步。";
+            return $"连接失败：请核对简中增强版版本和人数。你使用的是 v{PartyEdition.Revision}。";
 
         return ErrorInvalidAddons;
     }
@@ -2439,11 +2417,12 @@ internal class ConnectInterface {
         port = 0;
 
         var parts = connectionData.Split(':');
-        if (parts.Length != 2)
+        if (parts.Length != 2 || string.IsNullOrWhiteSpace(parts[0]) || !TryParsePort(parts[1], out var parsed))
             return false;
 
-        ip = parts[0];
-        return int.TryParse(parts[1], out port);
+        ip = parts[0].Trim();
+        port = parsed;
+        return true;
     }
 
     /// <summary>

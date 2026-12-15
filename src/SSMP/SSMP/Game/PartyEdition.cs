@@ -1,32 +1,43 @@
+using System;
 using SSMP.Api.Client;
 using SSMP.Api.Server;
 
 namespace SSMP.Game;
 
-// Use the normal addon compatibility check. An older client has no scene objects for
-// reinforcements and cannot apply their updates. No change to the game/save version.
+// 3.0 retains the 2.1 outfit IDs and adds new server settings and addon messages.
+// The build size is part of compatibility. Save data is unchanged.
 internal static class PartyEdition {
     public const string Key = "SilkboundZH";
-    public const string Revision = "2.0";
+    public const string Revision = CoopLimit.Total == 5 ? "3.0-5" : "3.0-4";
 
     public static void Register() {
-        ClientAddon.RegisterAddon(new Local());
-        ServerAddon.RegisterAddon(new Host());
+        Channel(Key, (addon, api) => {
+            BossRallyWire.RegisterClient(addon, api);
+            TravelRecord.Register(api);
+        }, BossRallyWire.RegisterServer);
+        Channel("SilkZH.Status", PartyStatusWire.RegisterClient, PartyStatusWire.RegisterServer);
+        Channel("SilkZH.Signal", SignalWire.RegisterClient, SignalWire.RegisterServer);
     }
 
-    private sealed class Local : ClientAddon {
-        protected override string Name => Key;
+    // SSMP permits a single typed sender and receiver per addon.
+    private static void Channel(string name, Action<ClientAddon, IClientApi> client, Action<ServerAddon, IServerApi> server) {
+        ClientAddon.RegisterAddon(new Local(name, client));
+        ServerAddon.RegisterAddon(new Host(name, server));
+    }
+
+    private sealed class Local(string name, Action<ClientAddon, IClientApi> register) : ClientAddon {
+        protected override string Name => name;
         protected override string Version => Revision;
         public override uint ApiVersion => 1;
         public override bool NeedsNetwork => true;
-        public override void Initialize(IClientApi clientApi) => BossRallyWire.RegisterClient(this, clientApi);
+        public override void Initialize(IClientApi clientApi) => register(this, clientApi);
     }
 
-    private sealed class Host : ServerAddon {
-        protected override string Name => Key;
+    private sealed class Host(string name, Action<ServerAddon, IServerApi> register) : ServerAddon {
+        protected override string Name => name;
         protected override string Version => Revision;
         public override uint ApiVersion => 1;
         public override bool NeedsNetwork => true;
-        public override void Initialize(IServerApi serverApi) => BossRallyWire.RegisterServer(this, serverApi);
+        public override void Initialize(IServerApi serverApi) => register(this, serverApi);
     }
 }

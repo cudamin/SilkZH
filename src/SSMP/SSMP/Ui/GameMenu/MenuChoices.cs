@@ -1,5 +1,6 @@
 using System;
 using System.Linq;
+using SSMP.Game;
 using SSMP.Networking.Matchmaking.Protocol;
 using SSMP.Ui.Component;
 
@@ -24,8 +25,20 @@ internal static class MenuChoices {
         "Public Games" => "公开房间",
         "Join by IP" => "IP 直连",
         "Waiting Room" => "等候室",
+        "Party View" => "同行设置",
+        "Room Rules" => "房间规则",
+        "Party Panel" => "队伍状态",
+        "Party Fade" => "队友身影",
+        "Party Effects" => "队友特效",
+        "Party Signals" => "同行标记",
+        "Play Style" => "玩法预设",
+        "Assembly" => "首领集合",
+        "Scaling" => "首领生命",
+        "Aid" => "每场救援",
+        "Ladders" => "临时梯子",
+        "Map Icons" => "地图标记",
         "Name" => "用户名",
-        "Dress" => "角色皮肤",
+        "Dress" => "入房时自动分配造型，每人独占一款",
         "Connection" => "连接方式",
         "Lobby" => "房间可见性",
         "Port" => "端口",
@@ -44,23 +57,6 @@ internal static class MenuChoices {
         "Leave" => "离开",
         "Back" => "返回",
         _ => key
-    };
-
-    public static string DressColor(string name) => name switch {
-        "Red" => "红色",
-        "Orange" => "橙色",
-        "Gold" => "金色",
-        "Green" => "绿色",
-        "Teal" => "青色",
-        "Blue" => "蓝色",
-        "Purple" => "紫色",
-        "Pink" => "粉色",
-        "Frostwing" => "霜羽",
-        "Rosewing" => "绯蝶",
-        "Ivy" => "青藤",
-        "Ember" => "流焰",
-        "Moonrise" => "星月",
-        _ => name
     };
 
     /// <summary>The Connection choices: Steam only when Steam is up.</summary>
@@ -119,8 +115,10 @@ internal static class MenuChoices {
 
     private const string HiddenCode = "已隐藏";
 
-    public static string StatusLine(bool isHost) =>
-        isHost ? "人齐后，请按“开始”" : "正在等待房主开始游戏……";
+    public static string StatusLine(bool isHost, byte outfit = 0) {
+        var status = isHost ? "人齐后，请按“开始”" : "正在等待房主开始游戏……";
+        return PartyOutfits.Contains(outfit) ? $"你的造型「{PartyOutfits.Name(outfit)}」　{status}" : status;
+    }
 
     /// <summary>A typed or pasted invite code without the spaces and line breaks a chat app adds around it.</summary>
     public static string CleanCode(string typed) => typed.Trim();

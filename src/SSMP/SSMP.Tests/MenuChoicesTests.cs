@@ -1,5 +1,5 @@
 using System.Linq;
-using SSMP.Game.Client.Skin;
+using SSMP.Game;
 using SSMP.Networking.Matchmaking.Protocol;
 using SSMP.Ui.Component;
 using SSMP.Ui.GameMenu;
@@ -20,12 +20,14 @@ public class MenuChoicesTests {
     }
 
     [Fact]
-    public void Dress_colors_are_localized_in_skin_order() {
-        Assert.Equal("角色皮肤", MenuChoices.DisplayLabel("Dress"));
+    public void Outfit_hint_and_waiting_room_show_the_assignment() {
+        Assert.Equal("入房时自动分配造型，每人独占一款", MenuChoices.DisplayLabel("Dress"));
         Assert.Equal(
-            new[] { "红色", "橙色", "金色", "绿色", "青色", "蓝色", "紫色", "粉色", "霜羽", "绯蝶", "青藤", "流焰", "星月" },
-            DressColors.All.Select(c => MenuChoices.DressColor(c.Name)).ToArray()
+            new[] { "霜冠", "绯印", "青藤", "流焰", "星月" },
+            Enumerable.Range(248, 5).Select(id => PartyOutfits.Name((byte) id)).ToArray()
         );
+        Assert.Equal("你的造型「霜冠」　人齐后，请按“开始”", MenuChoices.StatusLine(true, 248));
+        Assert.Equal("你的造型「星月」　正在等待房主开始游戏……", MenuChoices.StatusLine(false, 252));
     }
 
     [Fact]

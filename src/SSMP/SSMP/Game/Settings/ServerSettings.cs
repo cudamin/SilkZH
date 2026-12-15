@@ -364,7 +364,7 @@ public class ServerSettings : IServerSettings, IEquatable<ServerSettings> {
             field = value;
             ChangeEvent?.Invoke(nameof(BossWaitRule));
         }
-    } = true;
+    } = CoopLimit.Total != 5;
 
     /// <inheritdoc />
     [SettingAlias("rebind")]
@@ -400,7 +400,7 @@ public class ServerSettings : IServerSettings, IEquatable<ServerSettings> {
             field = value;
             ChangeEvent?.Invoke(nameof(RebindsPerFight));
         }
-    } = 1;
+    } = CoopLimit.Total == 5 ? (byte)2 : (byte)1;
 
     // Enhanced rooms exchange these two settings after the addon version check.
     [SettingAlias("mobhp")]
@@ -422,6 +422,40 @@ public class ServerSettings : IServerSettings, IEquatable<ServerSettings> {
             if (field == value) return;
             field = value;
             ChangeEvent?.Invoke(nameof(RallyAtBoss));
+        }
+    } = CoopLimit.Total != 5;
+
+    // Append only: ServerSettingsUpdate serializes public properties in declaration order.
+    [SettingAlias("bossconfirm")]
+    [ModMenuSetting("集合邀请", "首领战前由队员确认是否前往")]
+    public bool ConfirmRally {
+        get;
+        set {
+            if (field == value) return;
+            field = value;
+            ChangeEvent?.Invoke(nameof(ConfirmRally));
+        }
+    }
+
+    [SettingAlias("dynamic")]
+    [ModMenuSetting("首领生命", "依照开战时的参战人数调整首领生命")]
+    public bool DynamicDifficulty {
+        get;
+        set {
+            if (field == value) return;
+            field = value;
+            ChangeEvent?.Invoke(nameof(DynamicDifficulty));
+        }
+    }
+
+    [SettingAlias("ladders")]
+    [ModMenuSetting("临时梯子", "给后到的队友留出通行时间")]
+    public bool KeepLadders {
+        get;
+        set {
+            if (field == value) return;
+            field = value;
+            ChangeEvent?.Invoke(nameof(KeepLadders));
         }
     } = true;
 
@@ -467,7 +501,7 @@ public class ServerSettings : IServerSettings, IEquatable<ServerSettings> {
                 continue;
             }
     
-            if (prop.GetValue(this) != prop.GetValue(other)) {
+            if (!object.Equals(prop.GetValue(this), prop.GetValue(other))) {
                 return false;
             }
         }

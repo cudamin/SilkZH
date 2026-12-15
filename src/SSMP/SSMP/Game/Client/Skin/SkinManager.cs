@@ -59,11 +59,11 @@ internal class SkinManager {
 
         InitializeSpritesOnLocalPlayer(HeroController.instance.gameObject);
         // (Silkbound) the skin the server gave this player before its hero was out (the waiting room's dress colour)
-        if (_localSkinId != 0) UpdatePlayerSkin(HeroController.instance.gameObject, _localSkinId);
+        if (LocalSkinId != 0) UpdatePlayerSkin(HeroController.instance.gameObject, LocalSkinId);
     }
 
     /// <summary>(Silkbound) The local player's skin id as the server last gave it, applied again to a new hero.</summary>
-    private byte _localSkinId;
+    public byte LocalSkinId { get; private set; }
 
     /// <summary>
     /// This method loads the Sprint animation on the local player to ensure that whenever the animation
@@ -96,6 +96,9 @@ internal class SkinManager {
             return;
         }
 
+        // Party costumes are drawn on the player's own animated mesh. Do not change the
+        // shared tk2d library or hue-shift the enamel on top of its painted colours.
+        if (FacePaint.Assign(playerObject, skinId)) return;
         var playerSkin = _defaultPlayerSkin;
         var dressHue = DressColors.Hue(skinId);
 
@@ -175,12 +178,10 @@ internal class SkinManager {
     /// </summary>
     /// <param name="skinId">The ID of the skin to apply.</param>
     public void UpdateLocalPlayerSkin(byte skinId) {
-        _localSkinId = skinId;
+        LocalSkinId = skinId;
         var heroController = HeroController.instance;
-        if (heroController == null) {
-            Logger.Warn("Tried to update local player skin, but HeroController instance is null");
-            return;
-        }
+        // Admission normally precedes hero creation in the waiting room.
+        if (heroController == null) return;
 
         var localPlayerObject = heroController.gameObject;
         if (localPlayerObject == null) {
@@ -188,19 +189,8 @@ internal class SkinManager {
             return;
         }
 
+        if (_defaultPlayerSkin == null && skinId != 0) StoreDefaultPlayerSkin(heroController);
         UpdatePlayerSkin(localPlayerObject, skinId);
-    }
-
-    /// <summary>
-    /// Reset the skin of the given player to the default skin.
-    /// </summary>
-    /// <param name="playerObject">The GameObject representing the player.</param>
-    public void ResetPlayerSkin(GameObject? playerObject) {
-        if (playerObject == null) {
-            return;
-        }
-        
-        UpdatePlayerSkin(playerObject, 0);
     }
 
     /// <summary>

@@ -1523,62 +1523,6 @@ internal abstract class ServerManager : IServerManager {
     }
 
     /// <summary>
-    /// Try to update the skin for the player with the given ID.
-    /// </summary>
-    /// <param name="id">The ID of the player.</param>
-    /// <param name="skinId">The ID of the skin to change the player to.</param>
-    /// <param name="reason">The reason if the skin could not be updated, otherwise null.</param>
-    /// <returns>True if the player's team was updated, false otherwise.</returns>
-    public bool TryUpdatePlayerSkin(ushort id, byte skinId, [MaybeNullWhen(true)] out string reason) {
-        if (!_playerData.TryGetValue(id, out var playerData)) {
-            Logger.Warn($"Received PlayerSkinUpdate data, but player with ID {id} is not in mapping");
-
-            reason = "找不到该玩家。";
-            return false;
-        }
-
-        Logger.Info($"Received PlayerSkinUpdate data from ({id}, {playerData.Username}) for skin ID: {skinId}");
-
-        if (!ServerSettings.AllowSkins) {
-            Logger.Info("  Skins are not allowed, won't update skin");
-
-            reason = "服务器不允许更换外观。";
-            return false;
-        }
-
-        if (playerData.SkinId == skinId) {
-            Logger.Info("  Skins is the same as current, won't update skin");
-
-            reason = "你已在使用此外观。";
-            return false;
-        }
-
-        // Update the skin ID in the player data
-        playerData.SkinId = skinId;
-
-        foreach (var idPlayerDataPair in _playerData) {
-            var otherId = idPlayerDataPair.Key;
-
-            if (otherId == id) {
-                _netServer.GetUpdateManagerForClient(id)?.AddPlayerSettingUpdateData(skinId: skinId);
-                continue;
-            }
-
-            var otherPd = idPlayerDataPair.Value;
-
-            // Skip sending skin to players not in the same scene
-            if (!string.Equals(otherPd.CurrentScene, playerData.CurrentScene)) {
-                continue;
-            }
-
-            _netServer.GetUpdateManagerForClient(otherId)?.AddOtherPlayerSettingUpdateData(id, skinId: skinId);
-        }
-
-        reason = null;
-        return true;
-    }
-
-    /// <summary>
     /// Callback method for when the server is shut down.
     /// </summary>
     private void OnServerShutdown() {
@@ -1733,7 +1677,7 @@ internal abstract class ServerManager : IServerManager {
 
         if (HostedFromGame && !addonData.Any(a => a.Identifier == PartyEdition.Key && a.Version == PartyEdition.Revision)) {
             serverInfo.ConnectionResult = ServerConnectionResult.RejectedOther;
-            serverInfo.ConnectionRejectedMessage = "请和房主一起安装相同的简中增强版，确保小怪同步。";
+            serverInfo.ConnectionRejectedMessage = $"请和房主安装相同的简中增强版（房主为 v{PartyEdition.Revision}，人数含房主）。";
             return;
         }
 
@@ -1783,6 +1727,15 @@ internal abstract class ServerManager : IServerManager {
             return;
         }
 
+        // Login processing is serial. Count all accepted players, including pending handshakes
+        // and players in other scenes. A replaced connection may keep its own outfit.
+        var occupiedSkins = occupants.Where(p => p != previous).Select(p => p.SkinId);
+        if (PartyOutfits.Allocate(occupiedSkins, previous?.SkinId, _runId) is not { } outfit) {
+            serverInfo.ConnectionResult = ServerConnectionResult.RejectedOther;
+            serverInfo.ConnectionRejectedMessage = "房内造型已全部分配，请等待其他玩家离开。";
+            return;
+        }
+
         // Keep the previous session intact until all checks, including add-on versions, have passed.
         if (previous != null) {
             Logger.Info($"Replacing previous connection for player {previous.Id} ({previous.Username})");
@@ -1801,6 +1754,7 @@ internal abstract class ServerManager : IServerManager {
 
         serverInfo.FullSynchronisation = FullSynchronisation;
         serverInfo.RunId = _runId;
+        serverInfo.LocalSkinId = outfit;
 
         // Construct the player info to send to the new client in the server info
         var playerInfo = new List<ServerInfo.PlayerInfo>();
@@ -1826,7 +1780,8 @@ internal abstract class ServerManager : IServerManager {
             // Send to the other players that this client has just connected
             _netServer.GetUpdateManagerForClient(otherId)?.AddPlayerConnectData(
                 netServerClient.Id,
-                clientInfo.Username
+                clientInfo.Username,
+                outfit
             );
         }
 
@@ -1850,7 +1805,7 @@ internal abstract class ServerManager : IServerManager {
             clientInfo.Username,
             clientInfo.AuthKey,
             _authorizedList
-        );
+        ) { SkinId = outfit };
         _playerData[netServerClient.Id] = playerData;
 
         try {
@@ -2061,16 +2016,7 @@ internal abstract class ServerManager : IServerManager {
             }
         }
 
-        if (playerSettingUpdate.UpdateTypes.Contains(PlayerSettingUpdateType.Skin)) {
-            if (TryUpdatePlayerSkin(id, playerSettingUpdate.SkinId, out var reason)) {
-                // (Silkbound) a dress colour comes with every join: no chat line for it
-                if (Client.Skin.DressColors.Hue(playerSettingUpdate.SkinId) == null) {
-                    SendMessage(id, $"外观 ID 已修改为“{playerSettingUpdate.SkinId}”。");
-                }
-            } else {
-                SendMessage(id, reason);
-            }
-        }
+        // Ignore client skin preferences. Only admission can assign a room outfit.
 
         if (playerSettingUpdate.UpdateTypes.Contains(PlayerSettingUpdateType.Crest)) {
             if (!_playerData.TryGetValue(id, out var playerData)) {

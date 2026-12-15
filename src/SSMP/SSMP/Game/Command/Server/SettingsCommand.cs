@@ -20,7 +20,7 @@ internal class SettingsCommand : IServerCommand, ICommandWithDescription {
     public string[] Aliases => [];
 
     /// <inheritdoc />
-    public string Description => "读取或修改设置。小怪血量 /set mobhp 1.5 或 2，首领传送 /set bosswarp on 或 off。";
+    public string Description => "房间预设 /set preset B、A、C 或 relax。单独调整 mobhp、bosswarp、bosswait、bossconfirm、dynamic 或 ladders。";
 
     /// <inheritdoc />
     public bool AuthorizedOnly => true;
@@ -49,6 +49,28 @@ internal class SettingsCommand : IServerCommand, ICommandWithDescription {
 
         var settingName = args[1].ToLower().Replace("_", "").Replace("-", "");
 
+        if (settingName == "preset") {
+            if (args.Length < 3) {
+                commandSender.SendMessage(PartyRules.Match(ServerSettings) switch {
+                    PlayStyle.Explore => "B · 自由探索", PlayStyle.Together => "A · 结伴同行",
+                    PlayStyle.Challenge => "C · 挑战", PlayStyle.Relaxed => "休闲", _ => "自定义规则"
+                });
+                return;
+            }
+            PlayStyle? style = args[2].ToLowerInvariant() switch {
+                "b" => PlayStyle.Explore, "a" => PlayStyle.Together, "c" => PlayStyle.Challenge,
+                "relax" => PlayStyle.Relaxed, _ => null
+            };
+            if (!style.HasValue) {
+                commandSender.SendMessage("请选择 B（自由探索）、A（结伴同行）、C（挑战）或 relax（休闲）。");
+                return;
+            }
+            PartyRules.Apply(ServerSettings, style.Value);
+            _serverManager.OnUpdateServerSettings();
+            commandSender.SendMessage("已更新房间预设。小怪和首领生命从下个房间和下一场战斗起生效。");
+            return;
+        }
+
         var propertyInfos = typeof(ServerSettings).GetProperties();
 
         PropertyInfo? settingProperty = null;
@@ -75,6 +97,11 @@ internal class SettingsCommand : IServerCommand, ICommandWithDescription {
         }
         
         var propName = settingProperty.Name;
+
+        if (propName == nameof(ServerSettings.AllowSkins)) {
+            commandSender.SendMessage("联机造型由系统自动分配，每人独占一款，无法手动更换或关闭。");
+            return;
+        }
 
         if (propName == nameof(ServerSettings.DoubleMobHealth)) {
             if (args.Length < 3) {
@@ -126,6 +153,12 @@ internal class SettingsCommand : IServerCommand, ICommandWithDescription {
             return;
         }
 
+        if (propName == nameof(ServerSettings.ConfirmRally) && newValueObject is true) {
+            PartyRules.SetAssembly(ServerSettings, AssemblyMode.Invite);
+            _serverManager.OnUpdateServerSettings();
+            commandSender.SendMessage("已启用集合邀请，关闭全员等待。队友可自行决定是否前往。");
+            return;
+        }
         if (settingProperty.GetValue(ServerSettings).Equals(newValueObject)) {
             commandSender.SendMessage($"设置“{propName}”已经是该值：{newValueObject}");
             return;
@@ -147,6 +180,7 @@ internal class SettingsCommand : IServerCommand, ICommandWithDescription {
         }
 
         settingProperty.SetValue(ServerSettings, newValueObject, null);
+        if (!ServerSettings.RallyAtBoss || ServerSettings.BossWaitRule) ServerSettings.ConfirmRally = false;
 
         commandSender.SendMessage(propName == nameof(ServerSettings.RallyAtBoss)
             ? $"首领战自动集合已{((bool)newValueObject ? "开启" : "关闭")}。"

@@ -177,6 +177,8 @@ internal class NetClient : INetClient {
 
                         UpdateManager.Transport = _transport;
                         UpdateManager.Reset();
+                        // A previous congested connection may have ended on the slower cadence.
+                        UpdateManager.CurrentSendRate = CongestionManager<ServerUpdatePacket, ServerUpdatePacketId>.HighSendRate;
                         UpdateManager.StartUpdates();
                         _chunkSender.Start();
                         EnterPreAuthChunkMode();

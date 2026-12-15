@@ -2,6 +2,7 @@ using System.Collections.Generic;
 using GlobalEnums;
 using GlobalSettings;
 using SSMP.Api.Client;
+using SSMP.Game.Client.Recovery;
 using SSMP.Game.Settings;
 using SSMP.Hooks;
 using SSMP.Networking.Client;
@@ -50,7 +51,8 @@ internal class MapManager : IMapManager {
 
     private readonly Dictionary<ushort, ClientPlayerData> _players;
     private readonly PartyGuide _guide = new();
-    private float _replayAt = float.PositiveInfinity;
+    private readonly MapReplay _replay = new();
+    private float _repeatPositionAt = float.PositiveInfinity;
     private float _nextBroadcast;
     private float _nextMapDraw;
     private bool IconsAllowed => _serverSettings.AlwaysShowMapIcons || _serverSettings.OnlyBroadcastMapIconWithCompass;
@@ -101,13 +103,14 @@ internal class MapManager : IMapManager {
 
     // ServerInfo contains names but no snapshot of map icons. Re-announce to a new peer
     // after their connection has settled, including when we are standing still.
-    public void OnPeerJoined() => _replayAt = Time.unscaledTime + 2f;
+    public void OnPeerJoined(ushort id) => _replay.Joined(id, Time.unscaledTime);
 
     public void OnSceneChanged() {
         _guide.Hide();
         _displayingIcons = false;
         UpdateMapIconsActive();
         _nextBroadcast = _nextMapDraw = 0f;
+        _repeatPositionAt = 0f;
     }
 
     private void OnLateUpdate() {
@@ -138,8 +141,10 @@ internal class MapManager : IMapManager {
             !global::GameManager.instance || global::GameManager.instance.IsInSceneTransition) {
             return;
         }
-        // The map projection walks scene names. Gameplay movement keeps its normal rate.
-        _nextBroadcast = Time.unscaledTime + .1f;
+        // Map projection walks scene names. Use 5 Hz while exploring, leaving the
+        // same-scene hero and radar independent of this cross-room stream.
+        var now = Time.unscaledTime;
+        _nextBroadcast = now + .2f;
     
         // Whether we have a map icon active: a map position, and the settings let it show (OnlyBroadcastMapIconWithCompass:
         // only with the compass tool equipped). Avoid walking the map's scene names when the icon cannot show.
@@ -151,10 +156,9 @@ internal class MapManager : IMapManager {
             ? mayShow && TryGetMapPosition(out newPosition)
             : TryGetMapPosition(out newPosition) && mayShow;
     
-        var announce = hasMapIcon && (!_lastSentMapIcon || Time.unscaledTime >= _replayAt);
+        var announce = hasMapIcon && (_replay.Due(now) || !_lastSentMapIcon);
         if (hasMapIcon != _lastSentMapIcon || announce) {
             _lastSentMapIcon = hasMapIcon;
-            if (announce) _replayAt = float.PositiveInfinity;
     
             _netClient.UpdateManager.UpdatePlayerMapIcon(hasMapIcon);
     
@@ -169,11 +173,13 @@ internal class MapManager : IMapManager {
             return;
         }
     
-        // Only send update if the position changed
-        if (announce || newPosition != _lastPosition) {
+        // The final position is unreliable even though visibility is reliable.
+        var changed = newPosition != _lastPosition;
+        if (announce || changed || now >= _repeatPositionAt) {
             var vec2 = new Math_Vector2(newPosition.x, newPosition.y);
-    
+
             _netClient.UpdateManager.UpdatePlayerMapPosition(vec2);
+            _repeatPositionAt = changed || announce ? now + .5f : float.PositiveInfinity;
     
             // Update the last position, since it changed
             _lastPosition = newPosition;
@@ -249,6 +255,7 @@ internal class MapManager : IMapManager {
     /// <param name="id">The ID of the player.</param>
     /// <param name="hasMapIcon">Whether the player has an active map icon.</param>
     public void UpdatePlayerHasIcon(ushort id, bool hasMapIcon) {
+        if (hasMapIcon) _replay.Ready(id, Time.unscaledTime);
         // If there does not exist an entry for this ID yet, we create it
         if (!_mapEntries.TryGetValue(id, out var mapEntry)) {
             _mapEntries[id] = mapEntry = new PlayerMapEntry();
@@ -309,6 +316,7 @@ internal class MapManager : IMapManager {
             }
             return;
         }
+        _guide.BeginMapLayout();
         foreach (var player in _players.Values) {
             if (!_mapEntries.TryGetValue(player.Id, out var entry)) {
                 if (!player.IsInLocalScene) continue;
@@ -325,12 +333,14 @@ internal class MapManager : IMapManager {
             if (entry.GameObject && entry.GameObject.transform.parent != map.transform) {
                 Object.Destroy(entry.GameObject);
                 entry.GameObject = null;
+                entry.Label = null;
             }
             if (!entry.GameObject) CreatePlayerIcon(player, entry, map);
             if (!entry.GameObject) continue;
             var marker = entry.GameObject!.transform;
             marker.localPosition = new Vector3(position.x, position.y, marker.localPosition.z);
             entry.GameObject.SetActive(true);
+            if (entry.Label) _guide.PlaceMapLabel(player.Id, entry.Label!);
         }
     }
 
@@ -354,7 +364,7 @@ internal class MapManager : IMapManager {
         Object.Destroy(mapIcon.LocateMyFSM("Mapwalk Bob"));
 
         mapEntry.GameObject = mapIcon;
-        PartyGuide.CreateMapLabel(mapIcon.transform, player.Id, player.Username);
+        mapEntry.Label = PartyGuide.CreateMapLabel(mapIcon.transform, player.Id, player.Username);
     }
 
     /// <summary>
@@ -362,6 +372,7 @@ internal class MapManager : IMapManager {
     /// </summary>
     /// <param name="id">The ID of the player.</param>
     public void RemoveEntryForPlayer(ushort id) {
+        _replay.Left(id);
         _guide.Remove(id);
         if (_mapEntries.TryGetValue(id, out var mapEntry)) {
             if (mapEntry.GameObject != null) {
@@ -382,6 +393,7 @@ internal class MapManager : IMapManager {
                 Object.Destroy(mapEntry.GameObject);
                 mapEntry.GameObject = null;
             }
+            mapEntry.Label = null;
         }
     }
 
@@ -399,7 +411,8 @@ internal class MapManager : IMapManager {
         _lastSentMapIcon = false;
         _displayingIcons = false;
         _nextMapDraw = _nextBroadcast = 0f;
-        _replayAt = float.PositiveInfinity;
+        _repeatPositionAt = float.PositiveInfinity;
+        _replay.Reset();
     }
 
     /// <summary>
@@ -444,5 +457,6 @@ internal class MapManager : IMapManager {
         /// The game object corresponding to the map icon.
         /// </summary>
         public GameObject? GameObject { get; set; }
+        public UnityEngine.UI.Text? Label { get; set; }
     }
 }

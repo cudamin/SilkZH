@@ -1133,6 +1133,7 @@ internal partial class GamePatcher {
         IHitResponder.HitResponse response = IHitResponder.Response.None;
         try {
             response = orig(self, hitInstance);
+            if (local && !remote && replaced.HasValue) TravelRecord.NoteHit(hp, taker.hp);
             return response;
         } finally {
             (_hitSource, _hitIsFirst) = (source, first);

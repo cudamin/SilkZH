@@ -35,7 +35,7 @@ internal class ClientPlayerData : IClientPlayer {
     public Team Team { get; set; }
 
     /// <inheritdoc />
-    public byte SkinId { get; set; }
+    public required byte SkinId { get; init; }
 
     /// <inheritdoc />
     public CrestType CrestType { get; set; }

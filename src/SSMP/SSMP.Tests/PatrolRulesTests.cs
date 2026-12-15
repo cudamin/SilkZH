@@ -1,10 +1,35 @@
 using System.Linq;
 using SSMP.Game.Client.Entity;
+using SSMP.Game.Scaling;
 using Xunit;
 
 namespace SSMP.Tests;
 
 public class PatrolRulesTests {
+    [Theory]
+    [InlineData(1, 1f)]
+    [InlineData(2, 1.7f)]
+    [InlineData(3, 2.5f)]
+    [InlineData(4, 3.3f)]
+    public void BossCurveUsesPlayersInsideArena(int participants, float multiplier) =>
+        Assert.Equal(multiplier, DynamicScalingRules.BossMultiplier(true, true, 0, participants));
+
+    [Fact]
+    public void BossCurveRespectsRoomLimit() {
+        float? expected = CoopLimit.Total == 5 ? 4f : null;
+        Assert.Equal(expected, DynamicScalingRules.BossMultiplier(true, true, 0, 5));
+        Assert.Null(DynamicScalingRules.BossMultiplier(true, true, 0, CoopLimit.Total + 1));
+    }
+
+    [Theory]
+    [InlineData(false, true, 0, 2)]
+    [InlineData(true, false, 0, 2)]
+    [InlineData(true, true, 150, 2)]
+    [InlineData(true, true, 0, 0)]
+    [InlineData(true, true, 0, -1)]
+    public void LeavesExistingBossRuleInControl(bool enabled, bool sceneHost, int fixedPercent, int participants) =>
+        Assert.Null(DynamicScalingRules.BossMultiplier(enabled, sceneHost, fixedPercent, participants));
+
     [Theory]
     [InlineData(0, 0)]
     [InlineData(-1, -1)]

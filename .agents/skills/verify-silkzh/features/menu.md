@@ -6,18 +6,22 @@
 
 - `menu-open` 从主菜单进入中文多人菜单。
 - `menu-host` 查看创建房间的连接方式与可见性，再返回。
+- `menu-party` 查看同行设置，调整本机队伍面板。
+- `menu-rules` 查看房间规则与方案 B，验证预设往返和保存。
 - `menu-ip` 从加入房间进入 IP 直连，核对默认端口后逐级返回。
 
 ## How to get to it (user POV)
 
-在游戏主菜单选择“多人游戏”。从这里分别走“创建房间 → 返回”和“加入房间 → IP 直连 → 返回 → 返回”。
+在游戏主菜单选择“多人游戏”。依次走“同行设置 → 返回”、“创建房间 → 房间规则 → 返回 → 返回”和“加入房间 → IP 直连 → 返回 → 返回”。
 
 ## Driving it with Unity EventSystem
 
 Preconditions: 独立副本中没有旧设置，匹配兼容查询使用离线结果。运行 `py -3 $v --players 5 --mode menu`，4 人版将参数改为 `4`。
 
-- **进入**。查找 `READY StartMultiplayerButton` 和 `ACTION submit StartMultiplayerButton`。下一条 `VIEW Multiplayer` 应含“用户名”“角色皮肤”“创建房间”“加入房间”。
+- **进入**。查找 `READY StartMultiplayerButton` 和 `ACTION submit StartMultiplayerButton`。下一条 `VIEW Multiplayer` 应含“用户名”“入房时自动分配造型，每人独占一款”“创建房间”“加入房间”。姓名行向下导航应跳过造型提示。对照同分辨率原生菜单截图检查字体、选中装饰和留白。
 - **创建页**。提交 `Content/Host a Game`，核对 `VIEW Host a Game` 有“连接方式”“房间可见性”“创建”。提交 `Controls/ApplyButton` 应回到多人菜单。
+- **同行设置和房间规则**。在 `VIEW Party View` 将自动切换到完整，读回 `partyPanel=1`。五人版 `VIEW Room Rules` 初始为自由探索、各自行动、两次救援。切为结伴同行后再切回，读回 `preset=B`。四人版应为旧规则、集合并等待、一次救援。对照 `native-title.png`、`party-view.png`、`room-rules.png` 和 `host.png`，检查焦点、中文宽度、行距和禁用样式。
+- **首领生命**。在房间规则把常规加成切到参战人数，检查四人版说明止于 3.3 倍，五人版止于 4 倍。切回后复查其他行。用隔离配置分别在动态开关两种状态下设置 200% 固定值，检查该行显示固定倍率，再用原生左右选项切到参战人数并恢复常规加成。确认关闭后保存的设置不残留固定倍率。
 - **直连页**。提交 `Content/Join a Game` 后查看“邀请码”和“IP 直连”，再提交 `Content/Join by IP`。确认 `VIEW Join by IP` 出现“服务器地址”“端口”“26960”“加入”。
 - **返回**。连续两次按“返回”，依次看到加入页、多人菜单。上一页必须隐去。检查 `PASS menu-navigation` 和退出码 0，保留完整动作及页面日志。
 

@@ -10,6 +10,7 @@ using SSMP.Api.Server;
 using SSMP.Eventing;
 using SSMP.Fsm;
 using SSMP.Game.Client.Entity;
+using SSMP.Game.Client.Recovery;
 using SSMP.Game.Client.Save;
 using SSMP.Game.Command.Client;
 using SSMP.Game.Server;
@@ -147,21 +148,11 @@ internal class ClientManager : IClientManager {
     /// </summary>
     private string? _username;
 
-    /// <summary>
-    /// Keeps track of the last updated location of the local player object.
-    /// </summary>
-    private Vector3 _lastPosition;
-
-    /// <summary>
-    /// Stopwatch to keep track of the last time that the position of the local player object was updated.
-    /// Used to throttle position updates to 60 Hz maximum to avoid having to update the packet every frame.
-    /// </summary>
-    private readonly Stopwatch _lastPositionStopwatch;
-
-    /// <summary>
-    /// Keeps track of the last updated scale of the local player object.
-    /// </summary>
-    private Vector3 _lastScale;
+    private readonly Stopwatch _poseClock = Stopwatch.StartNew();
+    private readonly PoseSync _pose = new();
+    private readonly LatencyWatch _latency = new();
+    private readonly PendingEntries<ClientPlayerEnterScene> _pendingEntries = new();
+    private readonly PendingEntries<string> _departed = new();
 
     /// <summary>
     /// The last scene that the player was in, to check whether we should be sending that we left a certain scene.
@@ -271,8 +262,6 @@ internal class ClientManager : IClientManager {
 
         var clientApi = new ClientApi(this, _commandManager, uiManager, netClient, eventAggregator);
         _addonManager = new ClientAddonManager(clientApi, _modSettings);
-
-        _lastPositionStopwatch = new Stopwatch();
     }
 
     #region Internal client-manager methods
@@ -591,6 +580,12 @@ internal class ClientManager : IClientManager {
         _playerData.Clear();
         _waiting = false;
         _waitingSave = null;
+        _lastScene = null;
+        _sceneHostDetermined = false;
+        _pose.Reset();
+        _latency.Reset();
+        _pendingEntries.Clear();
+        _departed.Clear();
 
         _uiManager.OnClientDisconnect();
 
@@ -702,6 +697,7 @@ internal class ClientManager : IClientManager {
 
         // Relay the addon order from the server info to the addon manager
         _addonManager.UpdateNetworkedAddonOrder(serverInfo.AddonOrder);
+        _playerManager.SetLocalOutfit(serverInfo.LocalSkinId);
 
         if (!_autoConnect) {
             if (_fullSynchronisation) {
@@ -742,10 +738,6 @@ internal class ClientManager : IClientManager {
             // (coop) the host's own client waits while its game's start is held in the waiting room (UiManager)
             _waiting = _uiManager.HasHeldGame;
         }
-
-        // (Silkbound) this player's dress colour, as a skin id the server keeps and every game applies to their hero
-        var dress = Skin.DressColors.SkinId(_modSettings.DressColor);
-        if (dress != 0) _netClient.UpdateManager.AddPlayerSettingUpdate(skinId: dress);
 
         // Fill the player data dictionary with the info from the packet
         foreach (var playerInfo in serverInfo.PlayerInfos) {
@@ -868,7 +860,7 @@ internal class ClientManager : IClientManager {
         if (!_waiting) return;
         var names = new List<string> { _username! };
         names.AddRange(_playerData.Values.OrderBy(player => player.Id).Select(player => player.Username));
-        _uiManager.SetWaitingRoomPlayers(names);
+        _uiManager.SetWaitingRoomPlayers(names, _playerManager.LocalOutfit);
     }
 
     /// <summary>
@@ -878,12 +870,28 @@ internal class ClientManager : IClientManager {
     private void OnPlayerConnect(PlayerConnect playerConnect) {
         Logger.Info($"Received PlayerConnect data for ID: {playerConnect.Id}");
 
+        // The original join can be retried after its disconnect has already arrived.
+        if (_departed.Peek(playerConnect.Id, Time.unscaledTime) == playerConnect.Username) return;
+        _departed.Discard(playerConnect.Id);
+
+        // A joining client can get the same peer in its snapshot and in a pending join notice.
+        // Keep the original scene object, team and crest when the notice is a duplicate.
+        if (_playerData.TryGetValue(playerConnect.Id, out var previous)) {
+            if (previous.Username == playerConnect.Username && previous.SkinId == playerConnect.SkinId) return;
+            if (previous.IsInLocalScene) {
+                _animationManager.OnPlayerLeaveScene(previous);
+                _playerManager.RecyclePlayer(previous.Id);
+            }
+            _mapManager.RemoveEntryForPlayer(previous.Id);
+        }
+
         var playerData = new ClientPlayerData {
             Id = playerConnect.Id,
             Username = playerConnect.Username,
+            SkinId = playerConnect.SkinId
         };
         _playerData[playerConnect.Id] = playerData;
-        _mapManager.OnPeerJoined();
+        _mapManager.OnPeerJoined(playerConnect.Id);
         RefreshWaitingRoom();
 
         UiManager.InternalChatBox.AddMessage($"玩家“{playerConnect.Username}”已连接到服务器。");
@@ -895,6 +903,8 @@ internal class ClientManager : IClientManager {
                 $"Exception thrown while invoking PlayerConnect event:\n{e}"
             );
         }
+
+        if (_pendingEntries.Take(playerConnect.Id, Time.unscaledTime) is { } entered) OnPlayerEnterScene(entered);
     }
 
     /// <summary>
@@ -907,20 +917,18 @@ internal class ClientManager : IClientManager {
 
         Logger.Info($"Received PlayerDisconnect data for ID: {id}, timed out: {playerDisconnect.TimedOut}");
 
-        // Instruct the player manager to recycle the player object
-        _playerManager.RecyclePlayer(id);
-
-        // Destroy map icon
-        _mapManager.RemoveEntryForPlayer(id);
-
-        // Store a reference of the player data before removing it to pass to the API event
-        // TODO: out var playerData might be null here, check before passing to event (currently, event parameter has
-        // null-forgiving operator
+        // A late notice for a previously occupied seat must not remove the current player.
         _playerData.TryGetValue(id, out var playerData);
-        
-        // Tell the animation manager that the player left the scene (because they disconnected)
-        if (playerData != null) {
+        if (playerData != null && playerData.Username != username) return;
+        _departed.Hold(id, username, Time.unscaledTime);
+        _pendingEntries.Discard(id);
+        _mapManager.RemoveEntryForPlayer(id);
+        if (playerData == null) return;
+
+        // After a scene departure the stored figure may already belong to another peer.
+        if (playerData.IsInLocalScene) {
             _animationManager.OnPlayerLeaveScene(playerData);
+            _playerManager.RecyclePlayer(id);
         }
 
         // Clear the player from the player data mapping
@@ -934,7 +942,7 @@ internal class ClientManager : IClientManager {
         );
 
         try {
-            PlayerDisconnectEvent?.Invoke(playerData!);
+            PlayerDisconnectEvent?.Invoke(playerData);
         } catch (Exception e) {
             Logger.Warn(
                 $"Exception thrown while invoking PlayerDisconnect event:\n{e}"
@@ -988,6 +996,8 @@ internal class ClientManager : IClientManager {
             // we are the scene host
             _sceneHostDetermined = true;
         }
+        // A rejoin can put us at the same coordinates as our last transmitted pose.
+        _pose.Reset();
     }
 
     /// <summary>
@@ -999,13 +1009,15 @@ internal class ClientManager : IClientManager {
         var id = enterSceneData.Id;
 
         if (!_playerData.TryGetValue(id, out var playerData)) {
-            Logger.Warn($"Could not find player data for player '{id}' entering scene");
+            if (_departed.Peek(id, Time.unscaledTime) == null)
+                _pendingEntries.Hold(id, enterSceneData, Time.unscaledTime);
             return;
         }
 
         Logger.Info($"Player {id} entered scene");
 
         playerData.IsInLocalScene = true;
+        _pose.Reset();
 
         _playerManager.SpawnPlayer(
             playerData,
@@ -1033,10 +1045,12 @@ internal class ClientManager : IClientManager {
         Logger.Info($"Player {id} left scene");
 
         if (!_playerData.TryGetValue(id, out var playerData)) {
+            if (SceneManager.GetActiveScene().name == data.SceneName) _pendingEntries.Discard(id);
             Logger.Info($"Could not find player data for player with ID {id}");
             return;
         }
 
+        if (!playerData.IsInLocalScene) return;
         if (SceneManager.GetActiveScene().name != data.SceneName) {
             Logger.Info($"Player is leaving other scene than we are currently in ({data.SceneName}), ignoring");
             return;
@@ -1056,6 +1070,9 @@ internal class ClientManager : IClientManager {
                 }
             }
         }
+        // SpawnPlayer recycles the previous figure before spawning. This pooled object
+        // may have been assigned to a different peer by the time this player returns.
+        playerData.PlayerObject = null;
 
         try {
             PlayerLeaveSceneEvent?.Invoke(playerData);
@@ -1071,6 +1088,15 @@ internal class ClientManager : IClientManager {
     /// </summary>
     /// <param name="playerUpdate">The PlayerUpdate packet data.</param>
     private void OnPlayerUpdate(PlayerUpdate playerUpdate) {
+        if (!_playerData.ContainsKey(playerUpdate.Id)) {
+            // The last position and turn can both arrive while the roster is still in flight.
+            if (_departed.Peek(playerUpdate.Id, Time.unscaledTime) != null) return;
+            if (_pendingEntries.Peek(playerUpdate.Id, Time.unscaledTime) is { } entered) {
+                if (playerUpdate.UpdateTypes.Contains(PlayerUpdateType.Position)) entered.Position = playerUpdate.Position;
+                if (playerUpdate.UpdateTypes.Contains(PlayerUpdateType.Scale)) entered.Scale = playerUpdate.Scale;
+            }
+        }
+
         // Update the values of the player objects in the packet
         if (playerUpdate.UpdateTypes.Contains(PlayerUpdateType.Position)) {
             _playerManager.UpdatePosition(playerUpdate.Id, playerUpdate.Position);
@@ -1101,6 +1127,7 @@ internal class ClientManager : IClientManager {
     /// </summary>
     /// <param name="playerMapUpdate">The PlayerMapUpdate packet data.</param>
     private void OnPlayerMapUpdate(PlayerMapUpdate playerMapUpdate) {
+        if (_departed.Peek(playerMapUpdate.Id, Time.unscaledTime) != null) return;
         _mapManager.UpdatePlayerHasIcon(playerMapUpdate.Id, playerMapUpdate.HasIcon);
     }
 
@@ -1189,7 +1216,6 @@ internal class ClientManager : IClientManager {
         var alwaysShowMapChanged = false;
         var onlyCompassChanged = false;
         var teamsChanged = false;
-        var allowSkinsChanged = false;
 
         var newServerSettings = update.ServerSettings;
 
@@ -1209,24 +1235,20 @@ internal class ClientManager : IClientManager {
             Logger.Info(message);
         }
 
-        // Check whether the boss settings changed; they apply from the next fight
-        if (_serverSettings.BossHealthPerPlayer != newServerSettings.BossHealthPerPlayer ||
-            _serverSettings.BossHealthFixed != newServerSettings.BossHealthFixed) {
-            var message = newServerSettings.BossHealthFixed > 0
-                ? $"Boss health is now {newServerSettings.BossHealthFixed}% from the next fight"
-                : $"Bosses now get {newServerSettings.BossHealthPerPlayer}% more health for each extra player " +
-                  "from the next fight";
-
-            UiManager.InternalChatBox.AddMessage(newServerSettings.BossHealthFixed > 0
-                ? $"首领生命值现已设为 {newServerSettings.BossHealthFixed}%，从下一场战斗起生效。"
-                : $"从下一场战斗起，每增加一名玩家，首领生命值提高 {newServerSettings.BossHealthPerPlayer}%。");
+        // Report the effective rule, ignoring edits to a bonus masked by another mode.
+        if (PartyRules.BossHealth(_serverSettings) != PartyRules.BossHealth(newServerSettings)) {
+            var message = $"从下一战起，{PartyRules.BossHealth(newServerSettings)}。";
+            UiManager.InternalChatBox.AddMessage(message);
             Logger.Info(message);
         }
 
         if (_serverSettings.DoubleMobHealth != newServerSettings.DoubleMobHealth)
             UiManager.InternalChatBox.AddMessage($"进入新房间后，小怪血量为 {(newServerSettings.DoubleMobHealth ? "2" : "1.5")} 倍。");
-        if (_serverSettings.RallyAtBoss != newServerSettings.RallyAtBoss)
-            UiManager.InternalChatBox.AddMessage($"首领战自动集合已{(newServerSettings.RallyAtBoss ? "开启" : "关闭")}。");
+        var invite = PartyRules.Assembly(newServerSettings) == AssemblyMode.Invite;
+        if (_serverSettings.RallyAtBoss != newServerSettings.RallyAtBoss ||
+            (PartyRules.Assembly(_serverSettings) == AssemblyMode.Invite) != invite)
+            UiManager.InternalChatBox.AddMessage(invite ? "首领战改为邀请集合。按 F6 前往，F7 留下。" :
+                newServerSettings.RallyAtBoss ? "首领战自动集合已开启。" : "首领战集合已关闭。");
 
         if (_serverSettings.BossWaitRule != newServerSettings.BossWaitRule) {
             var message = newServerSettings.BossWaitRule
@@ -1290,18 +1312,6 @@ internal class ClientManager : IClientManager {
             Logger.Info(message);
         }
 
-        // Check whether allow skins setting changed
-        if (_serverSettings.AllowSkins != newServerSettings.AllowSkins) {
-            allowSkinsChanged = true;
-
-            var message = $"Skins are {(newServerSettings.AllowSkins ? "now" : "no longer")} enabled";
-
-            UiManager.InternalChatBox.AddMessage(
-                $"外观系统现{(newServerSettings.AllowSkins ? "已启用" : "已禁用")}。"
-            );
-            Logger.Info(message);
-        }
-
         // Update the settings so callbacks can read updated values
         _serverSettings.SetAllProperties(newServerSettings);
 
@@ -1325,12 +1335,6 @@ internal class ClientManager : IClientManager {
 
             // _uiManager.OnTeamSettingChange();
         }
-
-        // If the allow skins setting changed, and it is no longer allowed, we reset all existing skins and call the
-        // event
-        if (allowSkinsChanged && !_serverSettings.AllowSkins) {
-            _playerManager.ResetAllPlayerSkins();
-        }
     }
 
     /// <summary>
@@ -1343,12 +1347,14 @@ internal class ClientManager : IClientManager {
         Logger.Debug($"  Current scene: {SceneManager.GetActiveScene().name}");
 
         // Always recycle existing players, because we changed scenes
+        _pendingEntries.Clear();
         _mapManager.OnSceneChanged();
         _playerManager.RecycleAllPlayers();
 
         // For each known player set that they are not in our scene anymore
         foreach (var playerData in _playerData.Values) {
             playerData.IsInLocalScene = false;
+            playerData.PlayerObject = null;
         }
 
         // If we are not connected, there is nothing to send to
@@ -1382,43 +1388,27 @@ internal class ClientManager : IClientManager {
         }
 
         // If we are not connected, there is nothing to send to
-        if (!_netClient.IsConnected) {
-            return;
+        if (!_netClient.IsConnected || _waiting || self != HeroController.instance) return;
+
+        _pendingEntries.Expire(Time.unscaledTime);
+        _departed.Expire(Time.unscaledTime);
+        var updates = _netClient.UpdateManager;
+        var rtt = updates.AverageRtt;
+        switch (_latency.Sample(Time.unscaledTime, rtt)) {
+            case LinkNotice.Slow:
+                UiManager.InternalChatBox.AddMessage($"网络延迟偏高，往返约 {rtt} 毫秒，队友动作可能滞后。");
+                break;
+            case LinkNotice.Recovered:
+                UiManager.InternalChatBox.AddMessage("网络延迟已恢复正常。");
+                break;
         }
 
-        var heroTransform = HeroController.instance.transform;
-
-        // For position updating, we use a stopwatch to check whether the latest update wasn't too soon ago.
-        // Because each update of the player position in a packet needs to acquire the packet lock, which without
-        // this rate-limit might happen every frame
-        if (!_lastPositionStopwatch.IsRunning) {
-            _lastPositionStopwatch.Start();
-        }
-
-        // Update rate of 60 Hz
-        const int updateRate = 1000 / 60;
-        if (_lastPositionStopwatch.ElapsedMilliseconds > updateRate) {
-            var newPosition = heroTransform.position;
-
-            // If the position changed since last check
-            if (newPosition != _lastPosition) {
-                // Update the last position, since it changed
-                _lastPosition = newPosition;
-                // Restart the stopwatch
-                _lastPositionStopwatch.Restart();
-
-                _netClient.UpdateManager.UpdatePlayerPosition(new Vector2(newPosition.x, newPosition.y));
-            }
-        }
-
-        var newScale = heroTransform.localScale;
-        // If the scale changed since last check
-        if (newScale != _lastScale) {
-            _netClient.UpdateManager.UpdatePlayerScale(newScale.x > 0);
-
-            // Update the last scale, since it changed
-            _lastScale = newScale;
-        }
+        var hero = self.transform;
+        var pos = hero.position;
+        var right = hero.localScale.x > 0;
+        var send = _pose.Sample(_poseClock.ElapsedMilliseconds, pos.x, pos.y, right, updates.CurrentSendRate);
+        if (send.Position || send.Facing)
+            updates.UpdatePlayerPose(send.Position ? new Vector2(pos.x, pos.y) : null, send.Facing ? right : null);
     }
 
     /// <summary>
@@ -1430,6 +1420,7 @@ internal class ClientManager : IClientManager {
         Logger.Debug($"OnEnterScene, scene: {sceneName}");
 
         _lastScene = sceneName;
+        _pose.Reset();
 
         // Set some default values for the packet variables in case we don't have a HeroController instance
         // This might happen when we are in a non-gameplay scene without the knight
@@ -1484,14 +1475,6 @@ internal class ClientManager : IClientManager {
             }
         }
 
-        if (settingUpdate.UpdateTypes.Contains(PlayerSettingUpdateType.Skin)) {
-            if (settingUpdate.Self) {
-                _playerManager.OnPlayerSkinUpdate(true, settingUpdate.SkinId);
-            } else {
-                _playerManager.OnPlayerSkinUpdate(false, settingUpdate.SkinId, settingUpdate.Id);
-            }
-        }
-
         if (settingUpdate.UpdateTypes.Contains(PlayerSettingUpdateType.Crest)) {
             if (!_playerData.TryGetValue(settingUpdate.Id, out var playerData)) {
                 Logger.Warn($"Received crest update, but player with ID: {settingUpdate.Id} is not in local mapping");
@@ -1538,7 +1521,8 @@ internal class ClientManager : IClientManager {
             _uiManager.ReturnToMainMenuFromGame();
         }
 
-        UiManager.InternalChatBox.AddMessage("你已与服务器断开连接（连接超时）。");
+        UiManager.InternalChatBox.AddMessage(_autoConnect ? "连接超时，已与服务器断开连接。" :
+            "连接超时。请从“加入房间”重新加入原房间。使用原昵称，保留当前游戏进程以便补同步进度。");
 
         Disconnect();
     }

@@ -147,7 +147,7 @@ internal static class TextureManager {
     /// </summary>
     /// <param name="manifestResourceName">The name of the manifest resource.</param>
     /// <returns>The Texture2D instance if it could be loaded; otherwise null.</returns>
-    private static Texture2D? GetTextureFromManifestResource(string manifestResourceName) {
+    internal static Texture2D? GetTextureFromManifestResource(string manifestResourceName) {
         // Get the texture stream from assembly by name
         Stream? textureStream;
 

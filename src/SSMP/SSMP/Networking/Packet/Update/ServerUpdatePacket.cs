@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using SSMP.Networking.Packet.Data;
 
 namespace SSMP.Networking.Packet.Update;
@@ -6,6 +7,24 @@ namespace SSMP.Networking.Packet.Update;
 /// Specialization of the update packet for client to server communication.
 /// </summary>
 internal class ServerUpdatePacket : UpdatePacket<ServerUpdatePacketId> {
+    protected override void FilterSceneChanges(Dictionary<ServerUpdatePacketId, IPacketData> data, SceneOrder order, long number) {
+        if ((data.ContainsKey(ServerUpdatePacketId.PlayerEnterScene) || data.ContainsKey(ServerUpdatePacketId.PlayerLeaveScene)) &&
+            !order.TakeRoom(number)) {
+            data.Remove(ServerUpdatePacketId.PlayerEnterScene);
+            data.Remove(ServerUpdatePacketId.PlayerLeaveScene);
+        }
+    }
+
+    // A reload can leave and re-enter the same room in one tick. A pending leave
+    // would otherwise run after the enter and clear the server's new room.
+    public void SetSceneEntry(ServerPlayerEnterScene entry) {
+        if (NormalPacketData.TryGetValue(ServerUpdatePacketId.PlayerLeaveScene, out var data) &&
+            ((ServerPlayerLeaveScene) data).SceneName == entry.NewSceneName) {
+            NormalPacketData.Remove(ServerUpdatePacketId.PlayerLeaveScene);
+        }
+        SetSendingPacketData(ServerUpdatePacketId.PlayerEnterScene, entry);
+    }
+
     /// <inheritdoc />
     protected override IPacketData InstantiatePacketDataFromId(ServerUpdatePacketId packetId) {
         switch (packetId) {

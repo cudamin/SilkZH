@@ -714,55 +714,9 @@ internal class PlayerManager : IPlayerManager {
         return playerData.CrestType;
     }
 
-    /// <summary>
-    /// Callback method for when a player updates their skin.
-    /// </summary>
-    /// <param name="self">Whether this update is for the local player.</param>
-    /// <param name="skinId">The ID of the new skin of the player.</param>
-    /// <param name="playerId">The ID of the player that has updated their skin if <paramref name="self"/> is true.
-    /// </param>
-    public void OnPlayerSkinUpdate(bool self, byte skinId, ushort playerId = 0) {
-        if (self) {
-            Logger.Debug($"Received PlayerSkinUpdate for local player: {skinId}");
+    public byte LocalOutfit => _skinManager.LocalSkinId;
 
-            _skinManager.UpdateLocalPlayerSkin(skinId);
-            return;
-        }
-
-        Logger.Debug($"Received PlayerSkinUpdate for ID: {playerId}, skin ID: {skinId}");
-
-        if (!_playerData.TryGetValue(playerId, out var playerData)) {
-            Logger.Debug("  Could not find player");
-            return;
-        }
-
-        playerData.SkinId = skinId;
-
-        // If the player is not in the local scene, we don't have to apply the skin update to the player object
-        if (!playerData.IsInLocalScene) {
-            return;
-        }
-
-        if (playerData.PlayerObject == null) {
-            Logger.Warn("Could not update player skin, because player object is null");
-            return;
-        }
-
-        _skinManager.UpdatePlayerSkin(playerData.PlayerObject, skinId);
-    }
-
-    /// <summary>
-    /// Reset the skins of all players.
-    /// </summary>
-    public void ResetAllPlayerSkins() {
-        // For each registered player, reset their skin
-        foreach (var playerData in _playerData.Values) {
-            _skinManager.ResetPlayerSkin(playerData.PlayerObject);
-        }
-
-        // Also reset our local players skin
-        _skinManager.ResetLocalPlayerSkin();
-    }
+    public void SetLocalOutfit(byte skinId) => _skinManager.UpdateLocalPlayerSkin(skinId);
 
     /// <summary>
     /// Change the color of a TextMeshPro object according to the team.

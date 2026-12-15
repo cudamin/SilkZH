@@ -146,10 +146,12 @@ internal class ServerUpdateManager : UpdateManager<ClientUpdatePacket, ClientUpd
     /// </summary>
     /// <param name="id">The ID of the player connecting.</param>
     /// <param name="username">The username of the player connecting.</param>
-    public void AddPlayerConnectData(ushort id, string username) {
+    /// <param name="skinId">The outfit assigned on admission.</param>
+    public void AddPlayerConnectData(ushort id, string username, byte skinId) {
         lock (Lock) {
             var playerConnect = FindOrCreatePacketData<PlayerConnect>(id, ClientUpdatePacketId.PlayerConnect);
             playerConnect.Username = username;
+            playerConnect.SkinId = skinId;
         }
     }
 
@@ -182,11 +184,19 @@ internal class ServerUpdateManager : UpdateManager<ClientUpdatePacket, ClientUpd
         ushort animationClipId
     ) {
         lock (Lock) {
+            CancelPendingLeave(id);
             var playerEnterScene =
                 FindOrCreatePacketData<ClientPlayerEnterScene>(id, ClientUpdatePacketId.PlayerEnterScene);
             playerEnterScene.Position = position;
             playerEnterScene.Scale = scale;
             playerEnterScene.AnimationClipId = animationClipId;
+        }
+    }
+
+    // The wire orders enters before leaves, even when the peer came back last.
+    private void CancelPendingLeave(ushort id) {
+        if (CurrentUpdatePacket.TryGetSendingPacketData(ClientUpdatePacketId.PlayerLeaveScene, out var data)) {
+            ((PacketDataCollection<ClientPlayerLeaveScene>) data).DataInstances.RemoveAll(p => ((ClientPlayerLeaveScene) p).Id == id);
         }
     }
 
@@ -217,6 +227,7 @@ internal class ServerUpdateManager : UpdateManager<ClientUpdatePacket, ClientUpd
         alreadyInScene.ReliableEntityUpdateList.AddRange(reliableEntityUpdateList);
 
         lock (Lock) {
+            foreach (var peer in alreadyInScene.PlayerEnterSceneList) CancelPendingLeave(peer.Id);
             CurrentUpdatePacket.SetSendingPacketData(ClientUpdatePacketId.PlayerAlreadyInScene, alreadyInScene);
         }
     }

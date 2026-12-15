@@ -3,7 +3,6 @@ using System.Collections;
 using System.Collections.Generic;
 using System.Linq;
 using SSMP.Game;
-using SSMP.Game.Client.Skin;
 using SSMP.Game.Server;
 using SSMP.Game.Settings;
 using SSMP.Networking.Matchmaking.Protocol;
@@ -29,6 +28,10 @@ internal sealed class MultiplayerMenu {
     private readonly GameScreen _public;
     private readonly GameScreen _byIp;
     private readonly GameScreen _room;
+    private readonly GameScreen _view;
+    private readonly GameScreen _rules;
+    private readonly PartyOptions _options;
+    private readonly List<GameScreen> _screens;
 
     private readonly GameObject _name;
     private readonly GameObject _hostConnection;
@@ -70,11 +73,11 @@ internal sealed class MultiplayerMenu {
     public bool Shown => Current is { Shown: true };
 
     /// <summary>False once the game destroyed the screens' objects: the menu is made again.</summary>
-    public bool Alive => new[] { _main, _host, _join, _public, _byIp, _room }.All(s => s.Alive);
+    public bool Alive => _screens.All(s => s.Alive);
 
     /// <summary>The menu, or null (with a log line) when a game piece it is made of is missing.</summary>
     public static MultiplayerMenu? Create(ConnectInterface connect, ModSettings settings, Action toTitle) {
-        var screens = new[] { "Multiplayer", "Host a Game", "Join a Game", "Public Games", "Join by IP", "Waiting Room" }
+        var screens = new[] { "Multiplayer", "Host a Game", "Join a Game", "Public Games", "Join by IP", "Waiting Room", "Party View", "Room Rules" }
             .Select(GameScreen.Create).ToList();
         if (screens.Any(s => s == null)) {
             foreach (var screen in screens) screen?.Destroy();
@@ -88,6 +91,8 @@ internal sealed class MultiplayerMenu {
         _connect = connect;
         _settings = settings;
         _toTitle = toTitle;
+        _screens = screens;
+        (_view, _rules) = (screens[6], screens[7]);
         (_main, _host, _join, _public, _byIp, _room) = (screens[0], screens[1], screens[2], screens[3], screens[4], screens[5]);
         var steam = SteamManager.IsInitialized;
         // the panel showed 26960 as its port box's placeholder; here it is the value, ready to use
@@ -95,17 +100,10 @@ internal sealed class MultiplayerMenu {
 
         // Multiplayer
         _name = _main.AddText("Name", connect.Name, ServerManager.MaxUsernameLength, MenuChoices.NameChar, v => connect.Name = v);
-        _main.AddChoice(
-            "Dress",
-            DressColors.All.Select(c => MenuChoices.DressColor(c.Name)).ToArray(),
-            Mathf.Clamp(settings.DressColor, 0, DressColors.All.Length - 1),
-            i => {
-                settings.DressColor = i;
-                settings.Save();
-            }
-        );
+        _main.AddNote("Dress");
         _main.AddButton("Host a Game", () => Go(_host));
         _main.AddButton("Join a Game", () => Go(_join));
+        var viewButton = _main.AddButton("Party View", () => Go(_view));
         _main.SetBack(() => MonoBehaviourUtil.Instance.StartCoroutine(ToTitle()));
 
         // Host a Game
@@ -118,6 +116,10 @@ internal sealed class MultiplayerMenu {
         _hostLobby = _host.AddChoice("Lobby", LobbyNames(_via), MenuChoices.DefaultLobby(_via), i => _lobby = i);
         _lobby = MenuChoices.DefaultLobby(_via);
         _hostPort = _host.AddText("Port", connect.Port, 5, MenuChoices.PortChar, v => connect.Port = v);
+        var rulesButton = _host.AddButton("Room Rules", () => Go(_rules));
+        _options = new PartyOptions(settings, _view, _rules);
+        _view.SetBack(() => MonoBehaviourUtil.Instance.StartCoroutine(GoRoutine(_main, viewButton)));
+        _rules.SetBack(() => MonoBehaviourUtil.Instance.StartCoroutine(GoRoutine(_host, rulesButton)));
         _hostButton = _host.AddButton("Host", () => WithName(() => {
             var lobbies = MenuChoices.Lobbies(_via);
             connect.Host(_via, lobbies.Length > 0 ? lobbies[Mathf.Clamp(_lobby, 0, lobbies.Length - 1)] : LobbyVisibility.Private);
@@ -153,7 +155,7 @@ internal sealed class MultiplayerMenu {
             settings.Save();
             RefreshRoom();
         });
-        _roomPlayers = _room.AddLine("Players", "");
+        _roomPlayers = _room.AddPlayerList();
         _roomStatus = _room.AddNote(MenuChoices.StatusLine(true));
         _roomStart = _room.AddButton("Start", () => connect.WaitingRoom.PressStart());
         _roomLeave = _room.AddButton("Leave", () => {
@@ -197,7 +199,7 @@ internal sealed class MultiplayerMenu {
         _connect.FeedbackShown -= OnFeedback;
         _connect.StateChanged -= OnStateChanged;
         _connect.WaitingRoom.Changed -= OnWaitingRoomChanged;
-        foreach (var screen in new[] { _main, _host, _join, _public, _byIp, _room }) screen.Destroy();
+        foreach (var screen in _screens) screen.Destroy();
     }
 
     private void Go(GameScreen target) => MonoBehaviourUtil.Instance.StartCoroutine(GoRoutine(target));
@@ -233,6 +235,7 @@ internal sealed class MultiplayerMenu {
 
     /// <summary>A screen's values as the store holds them now (two screens share the port).</summary>
     private void Refresh(GameScreen target) {
+        if (target == _rules) _options.Refresh();
         if (target == _main) _main.SetValue(_name, _connect.Name);
         if (target == _host) {
             _host.SetValue(_hostPort, _connect.Port);
@@ -269,6 +272,8 @@ internal sealed class MultiplayerMenu {
 
     /// <summary>What a screen says about invite codes while they can't be used (checking, update required, offline).</summary>
     private string? StatusFor(GameScreen screen) {
+        if (screen == _view) return "仅影响自己的画面。自动模式会在战斗时精简队伍信息。";
+        if (screen == _rules) return _options.Summary();
         if (screen == _main) return SteamManager.IsInitialized
             ? "Steam 已连接。与其他平台的好友联机，请使用邀请码或 IP 直连。"
             : "与 Steam 好友跨平台联机，请使用邀请码或 IP 直连。";
@@ -299,14 +304,14 @@ internal sealed class MultiplayerMenu {
             _room.SetValue(_roomCode, c.Value);
         }
 
-        _room.SetValue(_roomPlayers, string.Join("、", room.Players));
+        _room.SetPlayerList(_roomPlayers, room.Players);
         _room.SetLabel(
             _roomPlayers,
             room.IsHost
                 ? $"Players ({room.Players.Count}/{SSMP.CoopLimit.Total})"
                 : $"Players ({room.Players.Count})"
         );
-        _room.SetLabel(_roomStatus, MenuChoices.StatusLine(room.IsHost));
+        _room.SetLabel(_roomStatus, room.StatusLine);
         _room.SetVisible(_roomStart, room.IsHost);
     }
 

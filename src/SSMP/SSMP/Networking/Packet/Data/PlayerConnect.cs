@@ -9,6 +9,9 @@ internal class PlayerConnect : GenericClientData {
     /// </summary>
     public string Username { get; set; } = null!;
 
+    /// <summary>Travel with the reliable join, even if players are in different scenes.</summary>
+    public byte SkinId { get; set; }
+
     /// <summary>
     /// Construct the player connect data.
     /// </summary>
@@ -21,11 +24,13 @@ internal class PlayerConnect : GenericClientData {
     public override void WriteData(IPacket packet) {
         packet.Write(Id);
         packet.Write(Username);
+        packet.Write(SkinId);
     }
 
     /// <inheritdoc />
     public override void ReadData(IPacket packet) {
         Id = packet.ReadUShort();
         Username = packet.ReadString();
+        SkinId = packet.ReadByte();
     }
 }

@@ -1,10 +1,7 @@
 namespace SSMP.Game.Client.Skin;
 
 /// <summary>
-/// (Silkbound) The dress colours a player can pick (ModSettings.DressColor, on the connect screen). Each travels as a
-/// skin id from <see cref="FirstSkinId"/> on, which SSMP's server keeps per player and sends to every game; each game
-/// shifts the hue of that player's hero by it (the hero shader's own CAN_HUESHIFT, as the game's poison tint does), which
-/// turns the red dress and leaves the white mask and the grey needle as they are. Kept free of Unity types.
+/// Legacy colour indices for older settings. Party outfits use their own per-frame mask and cloth palettes.
 /// </summary>
 internal static class DressColors {
     /// <summary>The colours by index, with their hue shift (a fraction of the colour wheel); 0 is the game's own red.</summary>
@@ -13,7 +10,7 @@ internal static class DressColors {
         ("Red", 0f), ("Orange", 0.08f), ("Gold", 0.15f), ("Green", 0.36f), ("Teal", 0.5f), ("Blue", 0.65f),
         ("Purple", 0.78f), ("Pink", 0.9f),
         // Keep all indices stable for existing preferences and network IDs.
-        ("Frostwing", 0.56f), ("Rosewing", 0.95f), ("Ivy", 0.43f), ("Ember", 0.055f), ("Moonrise", 0.71f)
+        ("FrostCrown", 0.56f), ("RoseSeal", 0.95f), ("Ivy", 0.43f), ("Ember", 0.055f), ("Moonrise", 0.71f)
     ];
 
     /// <summary>The skin id of colour index 1 is FirstSkinId + 1: far above the ids of skins loaded from a folder.</summary>

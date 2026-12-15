@@ -1,5 +1,6 @@
 """Build a clean SilkZH snapshot and exercise it in a disposable Windows runtime."""
 import argparse
+from contextlib import contextmanager
 import hashlib
 import json
 import os
@@ -38,15 +39,44 @@ def save_state():
             if p.is_file() and p.name.lower().endswith(('.dat', '.modsav', '.json', '.bak', '.bak1'))}
 
 
-def check_idle():
-    result = subprocess.run(['tasklist.exe', '/FI', f'IMAGENAME eq {GAME}.exe', '/FO', 'CSV', '/NH'],
-                            check=True, stdout=subprocess.PIPE)
-    if (GAME + '.exe').lower().encode() in result.stdout.lower():
-        raise RuntimeError('A game is already running. Leave it alone and retry after it exits.')
+def check_idle(wait=0):
+    deadline = time.monotonic() + wait
+    while True:
+        result = subprocess.run(['tasklist.exe', '/FI', f'IMAGENAME eq {GAME}.exe', '/FO', 'CSV', '/NH'],
+                                check=True, stdout=subprocess.PIPE)
+        if (GAME + '.exe').lower().encode() not in result.stdout.lower():
+            return
+        if time.monotonic() >= deadline:
+            raise RuntimeError('A game is already running. Leave it alone and retry after it exits.')
+        time.sleep(2)
+
+
+@contextmanager
+def exclusive_runtime():
+    # A per-user Windows lock closes the gap between checking for a game and
+    # launching the disposable copy. Windows releases it if the driver exits.
+    import msvcrt
+    with (Path(tempfile.gettempdir()) / 'silkzh-verify.lock').open('a+b') as guard:
+        deadline = time.monotonic() + 420
+        while True:
+            try:
+                guard.seek(0)
+                msvcrt.locking(guard.fileno(), msvcrt.LK_NBLCK, 1)
+                break
+            except OSError:
+                if time.monotonic() >= deadline:
+                    raise
+                time.sleep(2)
+        try:
+            check_idle(300)
+            yield
+        finally:
+            guard.seek(0)
+            msvcrt.locking(guard.fileno(), msvcrt.LK_UNLCK, 1)
 
 
 def doctor(args):
-    check_idle()
+    check_idle(0 if args.doctor else 300)
     sdk = subprocess.check_output([DOTNET, '--list-sdks'], text=True).splitlines()
     if not any(v.startswith('10.') for v in sdk):
         raise RuntimeError('Install .NET SDK 10')
@@ -126,7 +156,18 @@ def run(args, proof, scratch, report):
     dotnet('driverBuild', 'build', 'probe/Probe.csproj', *common, *restore)
     if args.mode == 'menu':
         (game / '.silkzh-journey').touch()
-    check_idle()
+    with exclusive_runtime():
+        drive(args, game, proof, report)
+    if args.keep_plugin:
+        # Keep only our own tested plugin in this run's local, ignored evidence directory.
+        if sha(dll) != report['dll'] or sha(target) != report['dll']:
+            raise RuntimeError('Plugin changed during verification')
+        shutil.copy2(dll, proof / 'SSMP.dll')
+        if sha(proof / 'SSMP.dll') != report['dll']:
+            raise RuntimeError('Retained plugin differs from tested plugin')
+
+
+def drive(args, game, proof, report):
     before = save_state()
     exe = game / (GAME + '.exe')
     command = [str(exe), '-batchmode', '-force-d3d11', '-nosound', '-logFile', 'runtime.log']
@@ -135,14 +176,16 @@ def run(args, proof, scratch, report):
         with subprocess.Popen(command, cwd=game) as process:
             report['pid'] = process.pid
             try:
-                report['exit'] = process.wait(timeout=100)
+                report['exit'] = process.wait(timeout=300)
             finally:
                 if process.poll() is None:
                     process.kill()
                     process.wait()
     finally:
         report['savesUnchanged'] = before == save_state()
-        for name in ('BepInEx/LogOutput.log', 'runtime.log', 'probe-results.txt', 'menu-journey.txt'):
+        for name in ('BepInEx/LogOutput.log', 'runtime.log', 'probe-results.txt', 'menu-journey.txt',
+                     'native-title.png', 'multiplayer.png', 'host.png', 'party-view.png', 'room-rules.png',
+                     'party-sample.png', 'waiting-room-3.png', 'waiting-room-full.png', 'outfit-sample.png'):
             if (game / name).exists():
                 shutil.copy2(game / name, proof)
     if not report['savesUnchanged'] or report['exit']:
@@ -151,22 +194,56 @@ def run(args, proof, scratch, report):
     for marker in ('Plugin SSMP (silkbound.ssmp) has loaded!', 'Loading [BossRule 0.3.40]'):
         if marker not in log:
             raise RuntimeError(f'Missing loader evidence: {marker}')
+    pictures = ('native-title', 'multiplayer', 'host', 'party-view', 'room-rules',
+                'waiting-room-3', 'waiting-room-full') if args.mode == 'menu' else ('party-sample', 'outfit-sample')
+    for picture in pictures:
+        screenshot = proof / f'{picture}.png'
+        if not screenshot.is_file() or screenshot.stat().st_size < 1024:
+            raise RuntimeError(f'Missing screenshot: {screenshot.name}')
     if args.mode == 'menu':
         events = (proof / 'menu-journey.txt').read_text(encoding='utf-8-sig').splitlines()
-        pages = ['Multiplayer', 'Host a Game', 'Multiplayer', 'Join a Game', 'Join by IP', 'Join a Game', 'Multiplayer']
+        pages = ['Multiplayer', 'Party View', 'Multiplayer', 'Host a Game', 'Room Rules', 'Host a Game',
+                 'Multiplayer', 'Join a Game', 'Join by IP', 'Join a Game', 'Multiplayer']
         expected = [f'READY StartMultiplayerButton players={args.players}']
         for page in pages:
             expected.extend(['ACTION submit ', f'VIEW {page} -> '])
-        expected.extend(['MMS offline responses=', 'ACTION dress move right', 'VIEW Dress -> 橙色', 'PASS menu-navigation'])
+        expected.extend([
+            'MMS offline responses=',
+            'PASS automatic outfit note and navigation',
+            'VIEW Waiting Room fixture -> 3 players',
+            f'VIEW Waiting Room fixture -> {args.players} players',
+            'PASS menu-navigation'
+        ])
         if len(events) != len(expected) or not all(line.startswith(prefix) for line, prefix in zip(events, expected)):
             raise RuntimeError('Incomplete menu evidence: check menu-journey.txt')
         settings = json.loads((game / 'LocalMenuTest/modsettings.json').read_text(encoding='utf-8-sig'))
         report['dressColor'] = settings.get('DressColor')
-        if report['dressColor'] != 1:
-            raise RuntimeError('Orange dress was not persisted')
+        if report['dressColor'] != 0:
+            raise RuntimeError('Menu changed the legacy colour preference')
+        report['partyPanel'] = settings.get('PartyPanel')
+        if report['partyPanel'] != 1:
+            raise RuntimeError('Party panel choice was not saved')
+        if args.players == 5:
+            rules = settings['FivePlayerRules']
+            expected_rules = dict(BossHealthFixed=0, BossHealthPerPlayer=50, RebindsPerFight=2, RebindEnabled=True,
+                                  DoubleMobHealth=False, RallyAtBoss=False, BossWaitRule=False, AlwaysShowMapIcons=True,
+                                  ConfirmRally=False, DynamicDifficulty=False, KeepLadders=True)
+            if any(rules.get(k) != v for k, v in expected_rules.items()):
+                raise RuntimeError('Free exploration rules were not restored and saved')
+            report['preset'] = 'B'
     else:
         checks = (proof / 'probe-results.txt').read_text(encoding='utf-8-sig').splitlines()
-        for marker in ('PASS isolated configuration', 'PASS GameStyleMenu', f'PASS room roster {args.players}', 'ALL PROBES PASSED'):
+        for marker in ('PASS isolated configuration', 'PASS GameStyleMenu', f'PASS room roster {args.players}',
+                       'PASS optional boss scaling hook', 'PASS temporary step hook', 'PASS timed passage hook',
+                       'PASS party status notice roundtrip', 'PASS party signal notice roundtrip',
+                       'PASS party status masks and rescue hint', 'PASS party signal wheel labels',
+                       'PASS boss invitation sequence and rank', 'PASS party rules network roundtrip',
+                       'PASS free exploration B defaults' if args.players == 5 else 'PASS classic 4P defaults',
+                       'PASS outfit login roundtrip', 'PASS reliable outfit arrival roundtrip',
+                       'PASS assigned outfit in waiting room', 'PASS pooled mask reassigned',
+                       'PASS independent masks on shared atlas', 'PASS restore original face and renderer',
+                       *(f'PASS unique mask {i} {name}' for i, name in enumerate(('霜冠', '绯印', '青藤', '流焰', '星月'), 248)),
+                       'ALL PROBES PASSED'):
             if marker not in checks:
                 raise RuntimeError(f'Missing probe evidence: {marker}')
         report['probeChecks'] = sum(s.startswith('PASS ') for s in checks)
@@ -178,6 +255,7 @@ def main():
     parser.add_argument('--runtime', type=Path, default=RUNTIME)
     parser.add_argument('--players', type=int, choices=(4, 5), default=5)
     parser.add_argument('--mode', choices=('menu', 'probe'), default='menu')
+    parser.add_argument('--keep-plugin', action='store_true', help='Keep the verified SSMP.dll in the local evidence directory')
     parser.add_argument('--doctor', action='store_true')
     args = parser.parse_args()
     args.game = args.game.resolve()

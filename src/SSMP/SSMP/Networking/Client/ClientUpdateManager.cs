@@ -105,26 +105,19 @@ internal class ClientUpdateManager : UpdateManager<ServerUpdatePacket, ServerUpd
     }
 
     /// <summary>
-    /// Update the player position in the current packet.
+    /// Queue only changed fields. Keep a turn and movement on the same tick in one packet.
     /// </summary>
-    /// <param name="position">Vector2 representing the new position.</param>
-    public void UpdatePlayerPosition(Vector2 position) {
+    public void UpdatePlayerPose(Vector2? position, bool? scale) {
         lock (Lock) {
             var playerUpdate = FindOrCreatePlayerUpdate();
-            playerUpdate.UpdateTypes.Add(PlayerUpdateType.Position);
-            playerUpdate.Position = position;
-        }
-    }
-
-    /// <summary>
-    /// Update the player scale in the current packet.
-    /// </summary>
-    /// <param name="scale">The boolean scale.</param>
-    public void UpdatePlayerScale(bool scale) {
-        lock (Lock) {
-            var playerUpdate = FindOrCreatePlayerUpdate();
-            playerUpdate.UpdateTypes.Add(PlayerUpdateType.Scale);
-            playerUpdate.Scale = scale;
+            if (position != null) {
+                playerUpdate.UpdateTypes.Add(PlayerUpdateType.Position);
+                playerUpdate.Position = position;
+            }
+            if (scale.HasValue) {
+                playerUpdate.UpdateTypes.Add(PlayerUpdateType.Scale);
+                playerUpdate.Scale = scale.Value;
+            }
         }
     }
 
@@ -359,7 +352,7 @@ internal class ClientUpdateManager : UpdateManager<ServerUpdatePacket, ServerUpd
         };
 
         lock (Lock) {
-            CurrentUpdatePacket.SetSendingPacketData(ServerUpdatePacketId.PlayerEnterScene, enterSceneData);
+            CurrentUpdatePacket.SetSceneEntry(enterSceneData);
         }
     }
 

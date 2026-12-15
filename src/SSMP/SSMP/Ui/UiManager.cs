@@ -618,7 +618,8 @@ internal class UiManager : IUiManager {
     public void HideWaitingRoom() => _connectInterface.HideWaitingRoom();
 
     /// <summary>(coop) The names the waiting room shows.</summary>
-    public void SetWaitingRoomPlayers(IReadOnlyList<string> names) => _connectInterface.WaitingRoom.SetPlayers(names);
+    public void SetWaitingRoomPlayers(IReadOnlyList<string> names, byte outfit) =>
+        _connectInterface.WaitingRoom.SetRoster(names, outfit);
 
     /// <summary>
     /// (coop) The host's game enters its picked save, as <see cref="EnterGameFromMultiplayerMenu"/> does for a joiner:

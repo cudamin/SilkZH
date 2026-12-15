@@ -1,28 +1,28 @@
-# 昵称与基础配色
+# 昵称与独占造型
 
-玩家可使用中文昵称和切换 13 种披风配色。霜羽、绯蝶、青藤、流焰和星月仅改变披风颜色。重叠时远端角色淡化，分开后恢复。
+玩家可使用中文昵称。入房时，插件从霜冠、绯印、青藤、流焰、星月中为每人分配一种面具纹样和披风配色。造型在同一局内独占，换地图不变，离房释放。
 
 ## Sub-features
 
 - `name-input` 输入、粘贴及 Steam 留空回填。
-- `dress-save` 修改角色皮肤并保留选择。
-- `dress-peer` 核对队友昵称、基础配色和重叠透明度。
+- `dress-auto` 检查只读提示、自动分配、同身份替换重连和离房释放。
+- `dress-peer` 核对队友昵称、面具、披风和重叠透明度。
 
 ## How to get to it (user POV)
 
-主菜单 → 多人游戏 → 用户名或角色皮肤。进入等候室和同一房间后，从另一台设备观察昵称与外观。
+主菜单 → 多人游戏 → 用户名。创建或加入房间后，等候室的提示行会显示自己的造型。进入游戏后按 Y 输入 `/skin` 可查询。用另一台设备对照昵称、额纹、双角与披风。
 
 ## Driving it with Unity EventSystem and Probe
 
 Preconditions: 使用空配置。输入法、Steam 昵称回填和队友观测需要对应的实际环境。
 
-- **换色**。执行 `py -3 $v --players 5 --mode menu`，核对首次页面为“红色”，`ACTION dress move right` 后出现 `VIEW Dress -> 橙色`。检查 `result.json` 中的 `dressColor` 为 1。
+- **只读提示**。分别执行 `py -3 $v --players 5 --mode menu` 和 4 人版。核对 `PASS automatic outfit note and navigation`，从用户名向下导航应跳过提示，直达创建房间。空配置中的 `dressColor` 保持 0。
 - **中文显示**。执行 `py -3 $v --players 5 --mode probe`，核对 `PASS IME glyphs and validation`、`PASS overhead name` 和 `PASS network roundtrip`。核对 20 字名称未截断。
-- **纯配色**。检查 `PASS no accessory components in plugin`，以及编号 248 至 252 各一条 `PASS colour only`。在两端分别观察自己和队友，切换这五种颜色时均应保持原有角色轮廓，身后无附加图案。
+- **五款造型**。两个人数版本的 `probe` 应各出现五条 `PASS unique mask`，编号为 248 至 252。检查 `outfit-sample.png` 中待机、坐姿、跑步、疾跑、抬头、冲刺的面具方向、眼窝和披风。核对 `PASS independent masks on shared atlas`、`PASS restore original face and renderer`、`PASS assigned outfit in waiting room`、`PASS pooled mask reassigned`、`PASS outfit login roundtrip` 和 `PASS reliable outfit arrival roundtrip`。`PartyOutfitsTests` 检查绘制边界、32 种占用组合、同身份替换、满员和释放。
 - **实机输入**。分别键入和粘贴 `织梦者A5`，确认名字与旁观端头顶名字一致。尝试空格和标点，确认无法被当成合法昵称。用合法 Steam 昵称时另测留空加入。
-- **远端观测**。切换为橙色后加入，核对队友视角中的配色。两人靠近重叠再分开，录下队友角色淡化、恢复的过程。
+- **远端观测**。先到和后到的玩家各自查询 `/skin`，核对双方画面的面具和披风。输入 `/skin 248` 不得改款。检查转身、跳跃、隐身、重叠淡化和分离恢复。分头换地图再汇合，检查面具无错位或串色。离开一人后补位，确认仍在线的人保持原款，满员时所有造型两两不同。
 
 ## Gotchas
 
 - 自动探针能检查字形和字段，无法证明系统输入法能正常选词。字体缺失时记录字体与缺字。
-- 两端需使用不同名字。已保存的配色会改变起始值，保留玩家原设置，只在独立副本复现默认状态。
+- 新旧协议不能混连。已保存的 `DressColor` 只用于旧版回退。同一身份替换尚未清除的连接时保留造型，彻底离房再加入按当前空位重新分配。

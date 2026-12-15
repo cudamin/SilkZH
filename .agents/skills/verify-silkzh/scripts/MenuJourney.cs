@@ -9,7 +9,7 @@ using UnityEngine;
 using UnityEngine.EventSystems;
 using UnityEngine.UI;
 
-// Built only in a disposable game copy. Exercise the game's own submit/move
+// Built only in a disposable game copy. Exercise the game's own submit
 // handlers. Keep this journey separate from Probe.cs's synthetic fixtures.
 [BepInPlugin("local.silkzh.journey", "SilkZH menu journey", "1.0.0")]
 [BepInDependency("silkbound.ssmp")]
@@ -79,8 +79,67 @@ public sealed class MenuJourney : BaseUnityPlugin {
             throw new Exception("No submit handler: " + button.name);
     }
 
+    // Batch mode has no back buffer to screenshot. Render the active menu cameras
+    // into a temporary target and restore the cameras before the next UI action.
+    private void CaptureMenu(GameObject page, string filename) {
+        var canvas = page.GetComponentInParent<Canvas>().rootCanvas;
+        var mode = canvas.renderMode;
+        var original = canvas.worldCamera;
+        var depth = canvas.planeDistance;
+        var previous = RenderTexture.active;
+        var target = RenderTexture.GetTemporary(Screen.width, Screen.height, 24);
+        var image = new Texture2D(target.width, target.height, TextureFormat.RGB24, false);
+        Camera overlay = null;
+        try {
+            RenderTexture.active = target;
+            GL.Clear(true, true, Color.black);
+            var cameras = Camera.allCameras.Where(c => c && !c.targetTexture).OrderBy(c => c.depth).ToList();
+            if (mode == RenderMode.ScreenSpaceOverlay) {
+                overlay = new GameObject("Menu proof").AddComponent<Camera>();
+                overlay.enabled = false;
+                overlay.cullingMask = 1 << canvas.gameObject.layer;
+                overlay.clearFlags = CameraClearFlags.Depth;
+                overlay.orthographic = true;
+                canvas.renderMode = RenderMode.ScreenSpaceCamera;
+                canvas.worldCamera = overlay;
+                canvas.planeDistance = 1;
+                cameras.Add(overlay);
+            }
+            Canvas.ForceUpdateCanvases();
+            foreach (var cam in cameras) {
+                try {
+                    cam.targetTexture = target;
+                    cam.Render();
+                } finally { cam.targetTexture = null; }
+            }
+            RenderTexture.active = target;
+            image.ReadPixels(new Rect(0, 0, target.width, target.height), 0, 0);
+            image.Apply();
+            File.WriteAllBytes(Path.Combine(Paths.GameRootPath,filename), image.EncodeToPNG());
+        } finally {
+            if (overlay) {
+                canvas.worldCamera = original;
+                canvas.planeDistance = depth;
+                canvas.renderMode = mode;
+                Destroy(overlay.gameObject);
+            }
+            RenderTexture.active = previous;
+            RenderTexture.ReleaseTemporary(target);
+            Destroy(image);
+        }
+    }
+
+    private void MoveChoice(GameObject screen, string key, bool right) {
+        var control = screen.transform.Find("Content/" + key).GetComponentInChildren<MenuOptionHorizontal>();
+        if (!control || !Visible(control.gameObject) || !control.IsInteractable()) throw new Exception("Cannot move " + key);
+        EventSystem.current.SetSelectedGameObject(control.gameObject);
+        if (!ExecuteEvents.Execute(control.gameObject, new AxisEventData(EventSystem.current) {
+            moveDir = right ? MoveDirection.Right : MoveDirection.Left, moveVector = right ? Vector2.right : Vector2.left
+        }, ExecuteEvents.moveHandler)) throw new Exception("Missing option move handler for " + key);
+    }
+
     private IEnumerator Navigate() {
-        var until = Time.realtimeSinceStartup + 55;
+        var until = Time.realtimeSinceStartup + 210;
         GameObject initial;
         while (!Visible(initial = GameObject.Find("StartMultiplayerButton")) || !EventSystem.current ||
                !initial.GetComponent<Selectable>().IsInteractable() || !Labels(initial).Any(s => s == "多人游戏")) {
@@ -89,9 +148,17 @@ public sealed class MenuJourney : BaseUnityPlugin {
         }
         var cap = AccessTools.TypeByName("SSMP.CoopLimit").GetField("Total").GetRawConstantValue();
         Record("READY StartMultiplayerButton players=" + cap);
+        yield return new WaitForSecondsRealtime(.5f);
+        CaptureMenu(initial, "native-title.png");
+        yield return null;
         Submit(initial);
         var path = new[] {
-            ("Multiplayer", "多人游戏", "Host a Game", new[]{"用户名：", "角色皮肤：", "创建房间", "加入房间"}),
+            ("Multiplayer", "多人游戏", "Party View", new[]{"用户名：", "入房时自动分配造型，每人独占一款", "创建房间", "加入房间", "同行设置"}),
+            ("Party View", "同行设置", "Back", new[]{"队伍状态：", "自动", "队友身影：", "动态淡化", "队友特效：", "简化", "同行标记："}),
+            ("Multiplayer", "多人游戏", "Host a Game", new[]{"用户名：", "创建房间", "加入房间", "同行设置"}),
+            ("Host a Game", "创建房间", "Room Rules", new[]{"连接方式：", "房间可见性：", "房间规则", "创建"}),
+            ("Room Rules", "房间规则", "Back", new[]{"玩法预设：", "首领集合：", "首领生命：", "常规加成", "每场救援：", "临时梯子：", "地图标记：",
+                (int)cap == 5 ? "自由探索" : "自定义", (int)cap == 5 ? "各自行动" : "集合并等待", (int)cap == 5 ? "两次" : "一次"}),
             ("Host a Game", "创建房间", "Back", new[]{"连接方式：", "房间可见性：", "创建"}),
             ("Multiplayer", "多人游戏", "Join a Game", new[]{"创建房间", "加入房间"}),
             ("Join a Game", "加入房间", "Join by IP", new[]{"邀请码：", "加入", "IP 直连"}),
@@ -101,7 +168,7 @@ public sealed class MenuJourney : BaseUnityPlugin {
         };
         GameObject previous = null;
         foreach (var (name, title, next, expected) in path) {
-            until = Time.realtimeSinceStartup + 10;
+            until = Time.realtimeSinceStartup + 20;
             GameObject screen;
             while (!Visible(screen = GameObject.Find("Silkbound " + name)) || Visible(previous) ||
                    screen.transform.Find("Title").GetComponent<Text>().text.Trim() != title ||
@@ -111,6 +178,64 @@ public sealed class MenuJourney : BaseUnityPlugin {
                 yield return null;
             }
             Record("VIEW " + name + " -> " + string.Join(" | ", Labels(screen)));
+            if (name == "Party View" || name == "Room Rules") {
+                yield return new WaitForSecondsRealtime(.5f);
+                var personal = name == "Party View";
+                CaptureMenu(screen, personal ? "party-view.png" : "room-rules.png");
+                yield return null;
+                if (personal || (int)cap == 5) {
+                    var key = personal ? "Party Panel" : "Play Style";
+                    MoveChoice(screen, key, true);
+                    yield return new WaitForSecondsRealtime(.4f);
+                    if (!Labels(screen).Any(s => s == (personal ? "完整" : "结伴同行")) ||
+                        !personal && !Labels(screen).Any(s => s == "集合并等待")) throw new Exception("Choice did not advance " + key);
+                    if (!personal) {
+                        MoveChoice(screen, key, false);
+                        yield return new WaitForSecondsRealtime(.4f);
+                        if (expected.Except(Labels(screen)).Any()) throw new Exception("Did not restore exploration preset");
+                    }
+                }
+                if (!personal) {
+                    MoveChoice(screen, "Scaling", true);
+                    yield return new WaitForSecondsRealtime(.4f);
+                    var detail = Labels(screen).FirstOrDefault(x => x.Contains("参战人数") && x.Contains("1.7"));
+                    if (detail == null || !detail.Contains("3.3") ||
+                        ((int)cap == 4 ? detail.Contains("五人") || detail.Contains("4 倍") : !detail.Contains("4 倍")))
+                        throw new Exception("Scaling description does not match room capacity: " + detail);
+                    MoveChoice(screen, "Scaling", false);
+                    yield return new WaitForSecondsRealtime(.4f);
+                    if (expected.Except(Labels(screen)).Any()) throw new Exception("Scaling toggle changed unrelated rules");
+
+                    // A host can have a saved fixed override and a dormant dynamic preference.
+                    var local = BepInEx.Bootstrap.Chainloader.PluginInfos["silkbound.ssmp"].Instance;
+                    var options = Field(Call(Field(Field(local, "_gameManager"), "_uiManager"), "GameStyleMenu"), "_options");
+                    var host = Field(options, "_host");
+                    var fixedHp = AccessTools.Property(host.GetType(), "BossHealthFixed");
+                    var dynamicHp = AccessTools.Property(host.GetType(), "DynamicDifficulty");
+                    var scaling = screen.transform.Find("Content/Scaling").gameObject;
+                    foreach (var dynamicOn in new[] { true, false }) {
+                        fixedHp.SetValue(host, (byte)200);
+                        dynamicHp.SetValue(host, dynamicOn);
+                        Call(options, "Refresh");
+                        yield return new WaitForSecondsRealtime(.4f);
+                        if (!Labels(scaling).Any(x => x.Contains("固定") && x.Contains("200%")))
+                            throw new Exception("Fixed override missing from scaling row: " + string.Join(" | ", Labels(scaling)));
+                        MoveChoice(screen, "Scaling", false);
+                        yield return new WaitForSecondsRealtime(.4f);
+                        if ((byte)fixedHp.GetValue(host) != 0 || !(bool)dynamicHp.GetValue(host) || !Labels(scaling).Any(x => x == "参战人数"))
+                            throw new Exception("Explicit dynamic choice left a fixed override active");
+                        MoveChoice(screen, "Scaling", false);
+                        yield return new WaitForSecondsRealtime(.4f);
+                        if (expected.Except(Labels(screen)).Any() || (bool)dynamicHp.GetValue(host))
+                            throw new Exception("Could not return from fixed override to regular scaling");
+                    }
+                }
+            }
+            if (next == "Host a Game" || name == "Host a Game") {
+                yield return new WaitForSecondsRealtime(.5f);
+                CaptureMenu(screen, name == "Multiplayer" ? "multiplayer.png" : "host.png");
+                yield return null;
+            }
             if (name == "Host a Game" || name == "Join a Game") {
                 var offlineRow = screen.transform.Find(name == "Host a Game" ? "Content/Host" : "Content/Join");
                 if (offlineRow.GetComponentInChildren<MenuButton>().IsInteractable())
@@ -123,19 +248,37 @@ public sealed class MenuJourney : BaseUnityPlugin {
         }
         if (checks == 0) throw new Exception("MMS boundary was not exercised");
         Record("MMS offline responses=" + checks);
-        var dress = GameObject.Find("Silkbound Multiplayer/Content/Dress").GetComponentInChildren<MenuOptionHorizontal>();
-        if (!Labels(dress.gameObject).Any(s => s == "红色")) throw new Exception("Expected default red dress");
-        EventSystem.current.SetSelectedGameObject(dress.gameObject);
-        Record("ACTION dress move right");
-        ExecuteEvents.Execute(dress.gameObject, new AxisEventData(EventSystem.current) {
-            moveDir = MoveDirection.Right, moveVector = Vector2.right
-        }, ExecuteEvents.moveHandler);
-        until = Time.realtimeSinceStartup + 4;
-        while (!Labels(dress.gameObject).Any(s => s == "橙色")) {
-            if (Time.realtimeSinceStartup > until) throw new Exception("Choice did not turn orange");
-            yield return null;
+        var content = GameObject.Find("Silkbound Multiplayer/Content").transform;
+        var dress = content.Find("Dress").gameObject;
+        var nameButton = content.Find("Name").GetComponentInChildren<MenuButton>();
+        if (dress.GetComponentInChildren<Selectable>(true) ||
+            !Labels(dress).Any(label => label == "入房时自动分配造型，每人独占一款") ||
+            nameButton.navigation.selectOnDown != content.Find("Host a Game").GetComponentInChildren<MenuButton>())
+            throw new Exception("The automatic outfit note should be visible and skipped in navigation");
+        Record("PASS automatic outfit note and navigation");
+
+        object Field(object owner, string key) => AccessTools.Field(owner.GetType(), key).GetValue(owner);
+        object Call(object owner, string key, params object[] args) => AccessTools.Method(owner.GetType(), key).Invoke(owner, args);
+        var plugin = BepInEx.Bootstrap.Chainloader.PluginInfos["silkbound.ssmp"].Instance;
+        var ui = Field(Field(plugin, "_gameManager"), "_uiManager");
+        var multiplayer = Call(ui, "GameStyleMenu");
+        var connect = Field(multiplayer, "_connect");
+        var panel = AccessTools.Property(connect.GetType(), "WaitingRoom").GetValue(connect);
+        var roster = new[] {
+            "小黄蜂", "织梦者A5", "小骑士2", "驿站铃", "一二三四五六七八九十一二三四五六七八九十"
+        };
+        var room = (int)cap;
+        foreach (var count in new[] { 3, room }) {
+            Call(panel, "Show", true);
+            Call(panel, "SetRoster", (object)roster.Take(count).ToArray(), (byte)248);
+            yield return (IEnumerator)Call(multiplayer, "ShowWaitingRoom");
+            yield return new WaitForSecondsRealtime(.5f);
+            var page = GameObject.Find("Silkbound Waiting Room");
+            if (!page || !Visible(page)) throw new Exception("Waiting room did not open for its roster screenshot");
+            Record($"VIEW Waiting Room fixture -> {count} players");
+            CaptureMenu(page, count == 3 ? "waiting-room-3.png" : "waiting-room-full.png");
         }
-        yield return null;
-        Record("VIEW Dress -> 橙色");
+        Call(panel, "Hide");
+        yield return new WaitForSecondsRealtime(.5f);
     }
 }

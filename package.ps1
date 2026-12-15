@@ -1,15 +1,39 @@
+param([string[]]$VerifiedRuns)
 $ErrorActionPreference='Stop'
 Add-Type -AssemblyName System.IO.Compression,System.IO.Compression.FileSystem
 $root=$PSScriptRoot
 $g='C:\GOG Games\Hollow Knight Silksong'
-$out=Join-Path $root 'release-v2'
+$out=Join-Path $root 'release-v3'
+$verified=@{}
+if ($VerifiedRuns) {
+    # Package the actual DLLs retained by the paired --keep-plugin runs.
+    $out=Join-Path $root 'release-v3-coop'
+    if ($VerifiedRuns.Count -ne 4) {throw 'Supply a probe and a menu evidence directory for each player count'}
+    foreach ($run in $VerifiedRuns) {
+        if ($run -notmatch '^\d{8}-\d{6}-(probe|menu)-[45]p-[0-9a-f]{6}$') {throw "Invalid run: $run"}
+        $folder=Join-Path $root "artifacts\verify\$run"
+        $result=[IO.File]::ReadAllText("$folder\result.json") | ConvertFrom-Json
+        if (!$result.passed -or !$result.savesUnchanged -or !$result.cleaned -or $result.exit -ne 0 -or
+            $result.tests.failed -or $result.tests.notExecuted -or $result.tests.passed -le 0 -or
+            (Get-FileHash -LiteralPath "$folder\SSMP.dll").Hash -ne $result.dll -or
+            (Get-FileHash -LiteralPath "$g\BepInEx\plugins\BossRule\BossRule.dll").Hash -ne $result.bossRule) {
+            throw "Unverified release input: $run"
+        }
+        $verified["$($result.players)-$($result.mode)"]=@{Folder=$folder;Hash=$result.dll}
+    }
+    foreach ($n in 5,4) {
+        if (!$verified["$n-probe"] -or !$verified["$n-menu"] -or $verified["$n-probe"].Hash -ne $verified["$n-menu"].Hash) {
+            throw "No matching pair of verified builds for $n players"
+        }
+    }
+}
 if (!(Test-Path -LiteralPath $out)) { [void][IO.Directory]::CreateDirectory($out) }
 $src=Join-Path $root 'src'
 $sourceZip=Join-Path $out 'Source-ZH.zip'
-$changed=@('2026-12-14 to 2026-12-15 | Silkbound ZH Enhanced v2 | SSMP 80da5b5')
+$changed=@('2026-12-14 to 2026-12-15 | Silkbound ZH Enhanced v3 | SSMP 80da5b5')
 $sums=@()
 if ((Get-Item -LiteralPath $out).Attributes.HasFlag([IO.FileAttributes]::ReparsePoint)) {throw 'Unexpected release location'}
-foreach ($name in @('Source-ZH.zip','Silkbound-0.3.40-ZH-v2-4P.zip','Silkbound-0.3.40-ZH-v2-5P.zip')) {
+foreach ($name in @('Source-ZH.zip','Silkbound-0.3.40-ZH-v3-4P.zip','Silkbound-0.3.40-ZH-v3-5P.zip')) {
     if (Test-Path -LiteralPath (Join-Path $out $name)) { throw 'Keep previous archives. Use a new release directory.' }
 }
 function Add-ZhFile($archive,$file,$relative) {
@@ -30,7 +54,22 @@ try {
 $s=[IO.Compression.ZipFile]::OpenRead($sourceZip)
 try {
     Write-Output "Source files: $($s.Entries.Count)"
-    foreach ($item in 'Game/BossRallyWire.cs','Game/BossRally.cs','Game/Client/PartyGuide.cs','Game/Client/PeerOverlap.cs','Game/Client/Entity/RoomPatrol.cs','Game/Client/Skin/DressColors.cs') {
+    if ($VerifiedRuns) {
+        $packaged=@{}
+        foreach ($entry in $s.Entries) {
+            if ($entry.FullName -eq 'CHANGED.txt') {continue}
+            $stream=$entry.Open()
+            try {$packaged['src/'+$entry.FullName]=(Get-FileHash -InputStream $stream).Hash} finally {$stream.Dispose()}
+        }
+        foreach ($proof in $verified.Values) {
+            $manifest=[IO.File]::ReadAllText((Join-Path $proof.Folder 'sources.json')) | ConvertFrom-Json
+            foreach ($source in $manifest.PSObject.Properties) {
+                if ($packaged[$source.Name] -ne $source.Value) {throw "Source differs from tested build: $($source.Name)"}
+            }
+            if ($packaged.Count -ne @($manifest.PSObject.Properties).Count) {throw 'Source file count differs from tested build'}
+        }
+    }
+    foreach ($item in 'Game/BossRallyWire.cs','Game/BossRally.cs','Game/Client/PartyGuide.cs','Game/Client/PeerOverlap.cs','Game/Client/Entity/RoomPatrol.cs','Game/Client/Skin/DressColors.cs','Game/PartyOutfits.cs','Game/Client/Skin/FacePaint.cs','Game/Client/Skin/MaskDesign.cs') {
         if (!$s.GetEntry("SSMP/SSMP/$item")) {throw "Missing $item"}
     }
     if (!$s.GetEntry('SSMP/SSMP/SSMPPlugin.cs') -or !$s.GetEntry('Refs/Program.cs') -or !$s.GetEntry('SSMP/SSMP/CoopLimit.cs') -or !$s.GetEntry('SSMP/LICENSE') -or ($s.Entries | Where-Object { $_.FullName -match '(/refs/|/obj/|/bin/|\.dll$|\.pem$|\.cer$)' })) { throw 'Source audit did not pass' }
@@ -41,11 +80,12 @@ foreach($name in '0Harmony','0Harmony20','BepInEx','BepInEx.Harmony','BepInEx.Pr
 foreach($n in 5,4) {
     $version=Join-Path $out "VERSION-$n.txt"
     $dll=Join-Path $root "steam-build\$n\SSMP.dll"
-    [IO.File]::WriteAllText($version,"SilksongCoop 0.3.40`r`nSilkbound Simplified Chinese Enhanced v2, $n players including host`r`nSilkboundZH 2.0, Steam build 33404`r`nBossRule 0.3.40 / SSMP source 80da5b5`r`nBuilt 2026-12-15`r`n",[Text.Encoding]::UTF8)
+    if ($VerifiedRuns) {$dll=Join-Path $verified["$n-probe"].Folder 'SSMP.dll'}
+    [IO.File]::WriteAllText($version,"SilksongCoop 0.3.40`r`nSilkbound Simplified Chinese Enhanced v3, $n players including host`r`nSilkboundZH 3.0-$n, Steam build 33404`r`nBossRule 0.3.40 / SSMP source 80da5b5`r`nBuilt 2026-12-15`r`n",[Text.Encoding]::UTF8)
     $doc=[string]([char]0x4f7f)+[char]0x7528+[char]0x8bf4+[char]0x660e+'.txt'
     $readme=Join-Path $out "README-$n.txt"
     [IO.File]::WriteAllText($readme,[IO.File]::ReadAllText("$root\$doc").Replace('{N}',[string]$n).Replace("`r`n","`n").Replace("`n","`r`n"),[Text.Encoding]::UTF8)
-    $file=Join-Path $out "Silkbound-0.3.40-ZH-v2-${n}P.zip"
+    $file=Join-Path $out "Silkbound-0.3.40-ZH-v3-${n}P.zip"
     $z=[IO.Compression.ZipFile]::Open($file,[IO.Compression.ZipArchiveMode]::Create)
     try {
         foreach ($item in $files) {Add-ZhFile $z "$g\$item" $item}
@@ -59,7 +99,8 @@ foreach($n in 5,4) {
     try {
         $stream=$z.GetEntry('BepInEx/plugins/SSMP/SSMP.dll').Open()
         try {$hash=(Get-FileHash -InputStream $stream).Hash} finally {$stream.Dispose()}
-        if ($hash -ne (Get-FileHash $dll).Hash -or $z.Entries.Count -ne 26 -or $hash -ne (Get-FileHash "$root\build\$n\SSMP.dll").Hash) {throw 'DLL package mismatch'}
+        $expected=if ($VerifiedRuns) {$verified["$n-probe"].Hash} else {(Get-FileHash "$root\build\$n\SSMP.dll").Hash}
+        if ($hash -ne (Get-FileHash $dll).Hash -or $z.Entries.Count -ne 26 -or $hash -ne $expected) {throw 'DLL package mismatch'}
         $audit=@{'Source-ZH.zip'=$sourceZip;'VERSION.txt'=$version}
         $audit[$doc]=$readme
         foreach($item in $audit.Keys) {

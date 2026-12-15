@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using SSMP.Game.Client;
 using Xunit;
 
@@ -59,5 +60,103 @@ public class MapIconRuleTests {
         Assert.Equal("#3 小黄蜂", MapIconRule.Label(3, "小黄蜂", true));
         Assert.Equal("#4 甲乙丙丁戊己…", MapIconRule.Label(4, name, true));
         Assert.Equal("#4 " + name, MapIconRule.Label(4, name, false));
+    }
+
+    [Theory]
+    [InlineData(0f, 0f)]
+    [InlineData(0f, 2f)]
+    [InlineData(40f, -50f)]
+    [InlineData(-26f, 0f)]
+    public void Crowded_radar_numbers_clear_each_other_and_the_centre(float dx, float dy) {
+        var placed = new List<(float X, float Y)>();
+        foreach (ushort id in new ushort[] { 1, 6, 11, 16 }) {
+            var p = MapIconRule.PlaceRadar(id, dx, dy, placed);
+            Assert.InRange(p.X * p.X + p.Y * p.Y, 18 * 18, 66.01f * 66.01f);
+            for (var j = 0; j < placed.Count - 1; j++) {
+                var q = placed[j];
+                Assert.True((p.X - q.X) * (p.X - q.X) + (p.Y - q.Y) * (p.Y - q.Y) >= 21 * 21);
+            }
+        }
+        placed.Clear();
+        Assert.Equal((0f, -33f), MapIconRule.PlaceRadar(2, 0f, -17.5f, placed));
+    }
+
+    [Fact]
+    public void A_nearby_peer_due_north_stays_directly_above_the_centre() {
+        var point = MapIconRule.PlaceRadar(1, 0, 2, new());
+        Assert.Equal(0f, point.X, 4);
+        Assert.True(point.Y >= 18f);
+    }
+
+    [Fact]
+    public void Moving_across_the_hero_at_touching_distance_switches_sides() {
+        var left = MapIconRule.PlaceRadar(2, -.25f, 0, new());
+        var right = MapIconRule.PlaceRadar(2, .25f, 0, new());
+        Assert.True(left.X < 0 && right.X > 0, $"Left {left}, right {right}");
+    }
+
+    [Fact]
+    public void Nearby_teammates_in_one_direction_stay_on_that_side_of_the_radar() {
+        var placed = new List<(float X, float Y)>();
+        for (var degrees = 0; degrees < 360; degrees++) {
+            placed.Clear();
+            var dx = MathF.Cos(degrees * MathF.PI / 180);
+            var dy = MathF.Sin(degrees * MathF.PI / 180);
+            for (ushort id = 1; id <= 4; id++) {
+                var p = MapIconRule.PlaceRadar(id, dx * id, dy * id, placed);
+                Assert.True(p.X * dx + p.Y * dy > 0, $"Peer #{id} at {degrees}° displayed at {p}");
+            }
+        }
+    }
+
+    [Fact]
+    public void Map_labels_created_at_different_zoom_levels_do_not_overlap() {
+        var placed = new List<MapIconRule.LabelBox>();
+        MapIconRule.PlaceLabel(1, 0, 0, 870 * .018f, 56 * .018f, 36 * .018f, placed);
+        MapIconRule.PlaceLabel(2, 8, .8f, 870 * .004f, 56 * .004f, 36 * .004f, placed);
+        Assert.False(placed[0].Overlaps(placed[1]));
+    }
+
+    [Theory]
+    [InlineData(0f, 0f, .0075f)]
+    [InlineData(28f, -46f, .018f)]
+    [InlineData(128f, 12f, .004f)]
+    public void Full_length_map_labels_avoid_neighbours_even_when_IDs_share_a_quadrant(float dx, float dy, float zoom) {
+        var placed = new List<MapIconRule.LabelBox>();
+        for (ushort id = 1; id < 17; id += 4) {
+            var n = placed.Count;
+            MapIconRule.PlaceLabel(id, n * dx * zoom, n * dy * zoom, (870 - n * 130) * zoom, 56 * zoom, 36 * zoom, placed);
+            for (var j = 0; j < n; j++) Assert.False(placed[n].Overlaps(placed[j]));
+        }
+    }
+
+    [Fact]
+    public void Dynamic_fade_restores_opacity_gradually_and_preserves_legacy_or_solid_options() {
+        Assert.Equal(.24f, PartyVisuals.BodyAlpha(0, 0, 0, 1, 2));
+        Assert.Equal(.65f, PartyVisuals.BodyAlpha(0, 1, 0, 1, 2), 4);
+        Assert.Equal(.65f, PartyVisuals.BodyAlpha(0, 0, -2, 1, 2), 4);
+        Assert.Equal(1f, PartyVisuals.BodyAlpha(0, 3, 0, 1, 2));
+        Assert.Equal(1f, PartyVisuals.BodyAlpha(0, float.NaN, 0, 1, 2));
+        Assert.Equal(1f, PartyVisuals.BodyAlpha(0, 0, 0, 0, 2));
+        var last = 0f;
+        for (var i = 0; i < 300; i++) {
+            var dx = i / 100f;
+            var alpha = PartyVisuals.BodyAlpha(0, dx, 0, 1, 2);
+            Assert.InRange(alpha, last, 1f);
+            Assert.Equal(OverlapFade.Target(dx, 0, 1, 2), PartyVisuals.BodyAlpha(1, dx, 0, 1, 2));
+            Assert.Equal(1f, PartyVisuals.BodyAlpha(2, dx, 0, 1, 2));
+            last = alpha;
+        }
+    }
+
+    [Theory]
+    [InlineData(0, true, false)]
+    [InlineData(1, false, false)]
+    [InlineData(2, true, true)]
+    [InlineData(255, false, false)]
+    public void Primary_visuals_stay_visible_in_all_effect_modes(byte mode, bool hideParticles, bool hideTrails) {
+        Assert.False(PartyVisuals.HideDecoration(mode, false, false));
+        Assert.Equal(hideParticles, PartyVisuals.HideDecoration(mode, true, false));
+        Assert.Equal(hideTrails, PartyVisuals.HideDecoration(mode, false, true));
     }
 }

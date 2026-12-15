@@ -11,10 +11,8 @@ internal sealed class PartyGuide {
     private RectTransform _arrow = null!;
     private RectTransform _radar = null!;
     private readonly Dictionary<ushort, (Text Dot, Text Name)> _peers = new();
-    private static readonly Color32[] Colours = {
-        new(109, 239, 255, 255), new(255, 154, 181, 255), new(131, 255, 184, 255),
-        new(203, 171, 255, 255), new(255, 174, 106, 255)
-    };
+    private readonly List<(float X, float Y)> _dots = new(4);
+    private readonly List<MapIconRule.LabelBox> _mapLabels = new(4);
 
     internal void Update(HeroController hero, bool showNames, bool radarAllowed,
         Dictionary<ushort, ClientPlayerData> players) {
@@ -32,6 +30,7 @@ internal sealed class PartyGuide {
         } else if (_arrow) _arrow.gameObject.SetActive(false);
 
         var count = 0;
+        _dots.Clear();
         if (radarAllowed) {
             foreach (var player in players.Values) {
                 if (!InScene(player)) continue;
@@ -91,16 +90,16 @@ internal sealed class PartyGuide {
         }
         _radar.gameObject.SetActive(true);
         if (!_peers.TryGetValue(id, out var pair)) {
-            var colour = Colours[id % Colours.Length];
-            var dot = Label(_radar, $"Peer {id}", id.ToString(), colour, new Vector2(36f, 26f), 18);
+            var colour = PartyPreferences.Colour(id);
+            var dot = Label(_radar, $"Peer {id}", id.ToString(), colour, new Vector2(36f, 26f), 17);
             var name = Label(_radar, $"Name {id}", MapIconRule.Label(id, username, true), colour, new Vector2(180f, 28f), 18);
             name.alignment = TextAnchor.MiddleRight;
             name.rectTransform.anchoredPosition = new Vector2(-180f, 40f - 26f * _peers.Count);
             pair = (dot, name);
             _peers.Add(id, pair);
         }
-        var (x, y) = MapIconRule.RadarPoint(id, delta.x, delta.y);
-        pair.Dot.rectTransform.anchoredPosition = new Vector2(x, y) * 68f;
+        var (x, y) = MapIconRule.PlaceRadar(id, delta.x, delta.y, _dots);
+        pair.Dot.rectTransform.anchoredPosition = new Vector2(x, y);
     }
 
     internal void Remove(ushort id) {
@@ -119,10 +118,12 @@ internal sealed class PartyGuide {
         if (_root) Object.Destroy(_root.gameObject);
         _root = _radar = _arrow = null!;
         _peers.Clear();
+        _dots.Clear();
+        _mapLabels.Clear();
     }
 
     // The map's compass icons live in map space, not screen space. Their labels follow
-    // panning and zoom and are destroyed with the icon. Offset adjacent IDs to different sides.
+    // panning and zoom and are destroyed with the icon. Keep the native icon at its true location.
     internal static Text CreateMapLabel(Transform parent, ushort id, string username) {
         var canvas = Rect("Silkbound.MapLabel", parent, new Vector2(600, 52));
         var layer = canvas.gameObject.AddComponent<Canvas>();
@@ -131,13 +132,27 @@ internal sealed class PartyGuide {
         var scale = parent.lossyScale;
         canvas.localScale = new Vector3(0.0075f / Mathf.Max(.001f, Mathf.Abs(scale.x)),
             0.0075f / Mathf.Max(.001f, Mathf.Abs(scale.y)), 1f);
-        var label = Label(canvas, "Player", MapIconRule.Label(id, username, false), Colours[id % Colours.Length],
+        var label = Label(canvas, "Player", MapIconRule.Label(id, username, false), PartyPreferences.Colour(id),
             new Vector2(920, 56), 36);
-        var left = (id & 1) == 0;
-        label.alignment = left ? TextAnchor.MiddleRight : TextAnchor.MiddleLeft;
-        label.rectTransform.pivot = new Vector2(left ? 1 : 0, .5f);
-        label.rectTransform.anchoredPosition = new Vector2(left ? -36 : 36, (id & 2) == 0 ? 44 : -44);
+        // Measure the full nickname once, including the numeric prefix and outline.
+        label.rectTransform.sizeDelta = new Vector2(Mathf.Max(56f, label.preferredWidth + 12f), 56f);
         return label;
+    }
+
+    internal void BeginMapLayout() => _mapLabels.Clear();
+
+    internal void PlaceMapLabel(ushort id, Text label) {
+        var rect = label.rectTransform;
+        var anchor = rect.parent;
+        var scale = anchor.lossyScale;
+        var origin = anchor.position;
+        var (left, rise) = MapIconRule.PlaceLabel(id, origin.x, origin.y,
+            rect.sizeDelta.x * Mathf.Abs(scale.x), rect.sizeDelta.y * Mathf.Abs(scale.y),
+            36f * Mathf.Abs(scale.x), _mapLabels);
+        if (scale.x < 0) left = !left;
+        label.alignment = left ? TextAnchor.MiddleRight : TextAnchor.MiddleLeft;
+        rect.pivot = new Vector2(left ? 1 : 0, .5f);
+        rect.anchoredPosition = new Vector2(left ? -36 : 36, rise * rect.sizeDelta.y * Mathf.Sign(scale.y));
     }
 
     private static RectTransform Rect(string name, Transform parent, Vector2 size) {
@@ -171,9 +186,9 @@ internal sealed class PartyGuide {
 internal sealed class HeroPointer : Graphic {
     protected override void OnPopulateMesh(VertexHelper mesh) {
         mesh.Clear();
-        Draw(mesh, 0, 21, 13, 29, new Color32(21, 15, 24, 255));
-        Draw(mesh, 4, 18, 16, 26, new Color32(255, 208, 39, 255));
-        Draw(mesh, 12, 9, 18, 23, new Color32(255, 249, 175, 255));
+        Draw(mesh, 0, 18, 16, 28, new Color32(23, 20, 30, 250));
+        Draw(mesh, 4, 15, 18, 25, new Color32(240, 196, 102, 255));
+        Draw(mesh, 10, 10, 19, 23, new Color32(255, 248, 204, 255));
     }
 
     private static void Draw(VertexHelper mesh, float tip, float width, float notch, float top, Color32 c) {
@@ -190,21 +205,40 @@ internal sealed class HeroPointer : Graphic {
 internal sealed class PartyDial : Graphic {
     protected override void OnPopulateMesh(VertexHelper mesh) {
         mesh.Clear();
-        var ink = new Color32(9, 16, 28, 152);
-        var gold = new Color32(255, 217, 85, 255);
-        Ring(mesh, 0f, 80f, 72, ink);
-        Ring(mesh, 79f, 81f, 72, new Color32(229, 213, 175, 189));
-        Ring(mesh, 39f, 40f, 48, new Color32(232, 240, 251, 65));
-        Ring(mesh, 72f, 79f, 4, new Color32(238, 217, 176, 205), .017f);
+        var ink = new Color32(16, 19, 31, 157);
+        var gold = new Color32(255, 224, 141, 255);
+        var ivory = new Color32(239, 231, 208, 211);
+        Ring(mesh, 0f, 80f, 80, ink);
+        Ring(mesh, 77f, 78f, 80, new Color32(224, 223, 211, 93));
+        Ring(mesh, 80f, 81.5f, 80, ivory);
+        Ring(mesh, 39f, 40f, 48, new Color32(232, 240, 251, 52));
+        // Tapered ivory compass needles with an ink inset, in the map's own palette.
+        for (var i = 0; i < 4; i++) {
+            var axis = new Vector2(Mathf.Cos(i * Mathf.PI / 2), Mathf.Sin(i * Mathf.PI / 2));
+            Needle(mesh, axis, 8, 3.5f, ivory);
+            Needle(mesh, axis, 4, 1.5f, new Color32(30, 33, 43, 255));
+        }
         Ring(mesh, 0f, 7f, 4, ink);
         Ring(mesh, 0f, 5f, 4, gold);
     }
 
-    private static void Ring(VertexHelper mesh, float inner, float outer, int segments, Color32 tint, float arc = 1f) {
+    private static void Needle(VertexHelper mesh, Vector2 axis, float length, float width, Color32 tint) {
+        var centre = axis * 80f;
+        var side = new Vector2(-axis.y, axis.x) * width;
+        var index = mesh.currentVertCount;
+        mesh.AddVert(centre + axis * length, tint, Vector2.zero);
+        mesh.AddVert(centre - side, tint, Vector2.zero);
+        mesh.AddVert(centre - axis * length, tint, Vector2.zero);
+        mesh.AddVert(centre + side, tint, Vector2.zero);
+        mesh.AddTriangle(index, index + 1, index + 2);
+        mesh.AddTriangle(index, index + 2, index + 3);
+    }
+
+    private static void Ring(VertexHelper mesh, float inner, float outer, int segments, Color32 tint) {
         var step = 2f * Mathf.PI / segments;
         for (var i = 0; i < segments; i++) {
             var first = i * step;
-            var last = first + arc * step;
+            var last = first + step;
             var a = new Vector3(Mathf.Cos(first), Mathf.Sin(first));
             var b = new Vector3(Mathf.Cos(last), Mathf.Sin(last));
             var start = mesh.currentVertCount;

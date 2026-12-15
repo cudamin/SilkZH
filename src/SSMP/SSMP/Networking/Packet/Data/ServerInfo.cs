@@ -69,6 +69,9 @@ internal class ServerInfo : IPacketData {
     /// </summary>
     public bool GameStarted { get; set; }
 
+    /// <summary>Assigned to the recipient. Other players are in PlayerInfos.</summary>
+    public byte LocalSkinId { get; set; }
+
     /// <inheritdoc />
     public void WriteData(IPacket packet) {
         packet.Write((byte) ConnectionResult);
@@ -96,6 +99,7 @@ internal class ServerInfo : IPacketData {
 
             packet.Write(RunId);
             packet.Write(GameStarted);
+            packet.Write(LocalSkinId);
 
             return;
         }
@@ -147,6 +151,7 @@ internal class ServerInfo : IPacketData {
 
             RunId = packet.ReadULong();
             GameStarted = packet.ReadBool();
+            LocalSkinId = packet.ReadByte();
 
             return;
         }
