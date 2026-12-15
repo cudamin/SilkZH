@@ -1,4 +1,4 @@
-param([string[]]$VerifiedRuns,[string]$Out='release-v3-coop',[string]$Label='v3')
+param([string[]]$VerifiedRuns,[string]$Out='release-3.0.0',[string]$Version='3.0.0')
 $ErrorActionPreference='Stop'
 Add-Type -AssemblyName System.IO.Compression,System.IO.Compression.FileSystem
 $root=$PSScriptRoot
@@ -29,10 +29,10 @@ if ($VerifiedRuns) {
 if (!(Test-Path -LiteralPath $out)) { [void][IO.Directory]::CreateDirectory($out) }
 $src=Join-Path $root 'src'
 $sourceZip=Join-Path $out 'Source-ZH.zip'
-$changed=@("2026-12-14 to 2026-12-15 | Silkbound ZH Enhanced $Label | SSMP 80da5b5")
+$changed=@("2026-12-14 to 2026-12-15 | SilkZH $Version | SSMP 80da5b5")
 $sums=@()
 if ((Get-Item -LiteralPath $out).Attributes.HasFlag([IO.FileAttributes]::ReparsePoint)) {throw 'Unexpected release location'}
-foreach ($name in @('Source-ZH.zip',"Silkbound-0.3.40-ZH-$Label-4P.zip","Silkbound-0.3.40-ZH-$Label-5P.zip")) {
+foreach ($name in @('Source-ZH.zip',"SilkZH-$Version-4P.zip","SilkZH-$Version-5P.zip")) {
     if (Test-Path -LiteralPath (Join-Path $out $name)) { throw 'Keep previous archives. Use a new release directory.' }
 }
 function Add-ZhFile($archive,$file,$relative) {
@@ -77,18 +77,18 @@ $sums+="$( (Get-FileHash -LiteralPath $sourceZip).Hash )  Source-ZH.zip"
 $files=@('winhttp.dll','doorstop_config.ini','.doorstop_version','THIRD-PARTY-NOTICES.txt','BepInEx/plugins/SSMP/BouncyCastle.Cryptography.dll','BepInEx/plugins/SSMP/LICENSE.txt','BepInEx/plugins/BossRule/BossRule.dll','BepInEx/plugins/BossRule/bosses.json','BepInEx/plugins/BossRule/cutscenes.json')
 foreach($name in '0Harmony','0Harmony20','BepInEx','BepInEx.Harmony','BepInEx.Preloader','HarmonyXInterop','Mono.Cecil','Mono.Cecil.Mdb','Mono.Cecil.Pdb','Mono.Cecil.Rocks','MonoMod.RuntimeDetour','MonoMod.Utils') {$files+="BepInEx/core/$name.dll"}
 foreach($n in 5,4) {
-    $version=Join-Path $out "VERSION-$n.txt"
+    $versionFile=Join-Path $out "VERSION-$n.txt"
     $dll=Join-Path $root "steam-build\$n\SSMP.dll"
     if ($VerifiedRuns) {$dll=Join-Path $verified["$n-probe"].Folder 'SSMP.dll'}
-    [IO.File]::WriteAllText($version,"SilksongCoop 0.3.40`r`nSilkbound Simplified Chinese Enhanced $Label, $n players including host`r`nSilkboundZH 3.0-$n, Steam build 33404`r`nBossRule 0.3.40 / SSMP source 80da5b5`r`nBuilt 2026-12-15`r`n",[Text.Encoding]::UTF8)
+    [IO.File]::WriteAllText($versionFile,"SilkZH $Version`r`nSilkZH 简中增强版，$n 人版（含房主）`r`nPlugin ID: SilkboundZH 3.0-$n`r`nBase: Silkbound 0.3.40 / SSMP 80da5b5 / Steam build 33404`r`nBuilt 2026-12-15`r`n",[Text.Encoding]::UTF8)
     $doc=[string]([char]0x4f7f)+[char]0x7528+[char]0x8bf4+[char]0x660e+'.txt'
     $readme=Join-Path $out "README-$n.txt"
-    [IO.File]::WriteAllText($readme,[IO.File]::ReadAllText("$root\$doc").Replace('{N}',[string]$n).Replace("`r`n","`n").Replace("`n","`r`n"),[Text.Encoding]::UTF8)
-    $file=Join-Path $out "Silkbound-0.3.40-ZH-$Label-${n}P.zip"
+    [IO.File]::WriteAllText($readme,[IO.File]::ReadAllText("$root\$doc").Replace('{N}',[string]$n).Replace('{V}',$Version).Replace("`r`n","`n").Replace("`n","`r`n"),[Text.Encoding]::UTF8)
+    $file=Join-Path $out "SilkZH-$Version-${n}P.zip"
     $z=[IO.Compression.ZipFile]::Open($file,[IO.Compression.ZipArchiveMode]::Create)
     try {
         foreach ($item in $files) {Add-ZhFile $z "$g\$item" $item}
-        Add-ZhFile $z $version 'VERSION.txt'
+        Add-ZhFile $z $versionFile 'VERSION.txt'
         Add-ZhFile $z $dll 'BepInEx/plugins/SSMP/SSMP.dll'
         Add-ZhFile $z $readme $doc
         Add-ZhFile $z $sourceZip 'Source-ZH.zip'
@@ -100,7 +100,7 @@ foreach($n in 5,4) {
         try {$hash=(Get-FileHash -InputStream $stream).Hash} finally {$stream.Dispose()}
         $expected=if ($VerifiedRuns) {$verified["$n-probe"].Hash} else {(Get-FileHash "$root\build\$n\SSMP.dll").Hash}
         if ($hash -ne (Get-FileHash $dll).Hash -or $z.Entries.Count -ne 26 -or $hash -ne $expected) {throw 'DLL package mismatch'}
-        $audit=@{'Source-ZH.zip'=$sourceZip;'VERSION.txt'=$version}
+        $audit=@{'Source-ZH.zip'=$sourceZip;'VERSION.txt'=$versionFile}
         $audit[$doc]=$readme
         foreach($item in $audit.Keys) {
             $stream=$z.GetEntry($item).Open()
@@ -112,3 +112,4 @@ foreach($n in 5,4) {
     $sums+="$( (Get-FileHash -LiteralPath $file).Hash )  $([IO.Path]::GetFileName($file))"
 }
 [IO.File]::WriteAllLines("$out\SHA256SUMS.txt",[string[]]$sums,[Text.Encoding]::ASCII)
+

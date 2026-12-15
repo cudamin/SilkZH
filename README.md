@@ -1,6 +1,6 @@
 # SilkZH
 
-《空洞骑士：丝之歌》Windows 简体中文多人联机插件。项目基于 [Silkbound 0.3.40](https://github.com/Dahshan228/silkbound/releases/tag/v0.3.40) 所附的 SSMP 源码 `80da5b5`，提供 4 人和 5 人两种构建，人数包含房主。
+《空洞骑士：丝之歌》Windows 简体中文多人联机插件。项目基于 [Silkbound 0.3.40](https://github.com/Dahshan228/silkbound/releases/tag/v0.3.40) 所附的 SSMP 源码 `80da5b5`，提供 4 人和 5 人两种构建，人数包含房主。当前版本为 **3.0.0**，安装包与校验和见 [Releases](https://github.com/cudamin/SilkZH/releases)。
 
 玩家可以用中文昵称组队，通过邀请码、IP 直连或 Steam 好友加入，借助雷达和地图定位队友。房主可调整小怪生命倍率和首领战集合规则。全员应使用相同游戏更新、插件版本和人数配置，联机前备份存档。
 
