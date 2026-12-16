@@ -238,6 +238,9 @@ def drive(args, game, proof, report, restart=False):
         report['partyEffects'] = settings.get('PartyEffects')
         if report['partyEffects'] != 1:
             raise RuntimeError('Full party effects were not saved')
+        report['partyBossHide'] = settings.get('PartyBossHide')
+        if report['partyBossHide'] is not True:
+            raise RuntimeError('Boss fight peer hiding was not kept')
         five = args.players == 5
         rules = settings['FivePlayerRules' if five else 'ServerSettings']
         preset = ('A' if restart else 'B') if five else 'classic'
@@ -258,7 +261,10 @@ def drive(args, game, proof, report, restart=False):
                        'PASS rendered geometry Self Arrow', 'PASS native quick map hook',
                        'PASS map usernames above peer icons', 'PASS retired party overlays absent', 'PASS remove guide',
                        'PASS party status notice roundtrip', 'PASS party signal notice roundtrip',
-                       'PASS rescue prompt', 'PASS room rule updates apply without chat',
+                       'PASS rescue prompt', 'PASS rebind reach widened',
+                       'PASS rebind ground and revive state hooks',
+                       'PASS rebind revive decision captured before release',
+                       'PASS rebind revive decision survives released state', 'PASS room rule updates apply without chat',
                        f'PASS isolated host profile {args.players}P', f'PASS addon compatibility 3.1-{args.players}',
                        *(('PASS Boss HP default x4', 'PASS Boss HP scheme B x3') if args.players == 5
                          else ('PASS Boss HP default x2.5',)),
@@ -268,6 +274,8 @@ def drive(args, game, proof, report, restart=False):
                        'PASS boss DPS report roundtrip', 'PASS boss DPS result roundtrip', 'PASS boss DPS body matching',
                        'PASS boss DPS settlement lines', 'PASS boss DPS panel layout',
                        'PASS boss DPS queued finals', 'PASS boss DPS full roster wipe',
+                       'PASS boss fight hides peer figure and keeps overhead name',
+                       'PASS boss hide follows local switch', 'PASS boss finish restores peer figure',
                        'PASS local double jump spawn hook', 'PASS five pooled wing designs',
                        'PASS outfit login roundtrip', 'PASS reliable outfit arrival roundtrip',
                        'PASS assigned outfit in waiting room', 'PASS pooled mask reassigned',

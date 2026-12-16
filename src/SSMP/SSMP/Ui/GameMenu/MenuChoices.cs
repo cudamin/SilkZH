@@ -29,6 +29,7 @@ internal static class MenuChoices {
         "Room Rules" => "房间规则",
         "Party Fade" => "队友身影",
         "Party Effects" => "队友特效",
+        "Party Boss" => "首领战队友",
         "Play Style" => "玩法预设",
         "Assembly" => "首领集合",
         "Scaling" => "首领生命",

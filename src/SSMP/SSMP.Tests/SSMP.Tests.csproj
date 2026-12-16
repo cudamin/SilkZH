@@ -28,6 +28,7 @@
         <Compile Include="..\SSMP\Game\BossDps\BossDpsRules.cs" Link="Linked\BossDpsRules.cs"/>
         <Compile Include="..\SSMP\Game\BossDps\BossDpsBoard.cs" Link="Linked\BossDpsBoard.cs"/>
         <Compile Include="..\SSMP\Game\BossDps\BossDpsRounds.cs" Link="Linked\BossDpsRounds.cs"/>
+        <Compile Include="..\SSMP\Game\BossDps\BossFightState.cs" Link="Linked\BossFightState.cs"/>
         <Compile Include="..\SSMP\Game\Server\Save\FirstJoinSave.cs" Link="Linked\FirstJoinSave.cs"/>
         <Compile Include="..\SSMP\Game\Client\Save\SaveKind.cs" Link="Linked\SaveKind.cs"/>
         <Compile Include="..\SSMP\Game\Client\Save\SaveSyncRules.cs" Link="Linked\SaveSyncRules.cs"/>
@@ -148,6 +149,7 @@
         <Compile Include="..\SSMP\Game\Client\Entity\Component\BodyBox.cs" Link="Linked\BodyBox.cs"/>
         <Compile Include="..\SSMP\Game\Client\Skin\DressColors.cs" Link="Linked\DressColors.cs"/>
         <Compile Include="..\SSMP\Game\GameVersion.cs" Link="Linked\GameVersion.cs"/>
+        <Compile Include="..\SSMP\Game\Client\ReviveRules.cs" Link="Linked\ReviveRules.cs"/>
     </ItemGroup>
 
     <ItemGroup>

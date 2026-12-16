@@ -11,7 +11,7 @@ namespace SSMP;
 /// (Silkbound) Its own id: sharing the official SSMP's "ssmp", BepInEx loaded only one of the two when both were
 /// installed, and SSMP addons loaded against this copy. With the official SSMP installed, this copy stays off.
 #if LOCAL_ZH
-[BepInPlugin("silkbound.ssmp", "SSMP", "0.3.1.0")]
+[BepInPlugin("silkbound.ssmp", "SSMP", "3.2.0.0")]
 #else
 [BepInAutoPlugin(id: "silkbound.ssmp")]
 #endif
@@ -21,7 +21,7 @@ public partial class SSMPPlugin : BaseUnityPlugin {
     // Same public API as the upstream source generator, without requiring its NuGet feed.
     public const string Id = "silkbound.ssmp";
     public static string Name => "SSMP";
-    public static string Version => "0.3.1.0";
+    public static string Version => "3.2.0.0";
 #endif
     /// <summary>
     /// The game manager instance for the mod.

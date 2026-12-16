@@ -14,6 +14,7 @@ internal sealed class BossDpsClient {
     private readonly Action<string, uint, long, uint, bool> _send;
     private readonly BossDpsPanel _panel = new();
     private readonly BossDpsRounds _rounds = new();
+    private readonly BossFightState _fights = new();
     private bool _connected;
     private float _panelUntil;
     private string _panelScene = "";
@@ -28,6 +29,7 @@ internal sealed class BossDpsClient {
     private void Connect() {
         if (_connected) Disconnect();
         _connected = true;
+        _fights.Clear();
         MonoBehaviourUtil.Instance.OnLateUpdateEvent += Tick;
     }
 
@@ -36,13 +38,19 @@ internal sealed class BossDpsClient {
         _connected = false;
         MonoBehaviourUtil.Instance.OnLateUpdateEvent -= Tick;
         _rounds.Clear();
+        _fights.Clear();
         _panel.Clear();
         _panelUntil = 0f;
         _panelScene = "";
     }
 
+    // True while this client belongs to a live round in the given scene. Presentation
+    // code compares it with the local scene before hiding remote figures.
+    internal static bool FightActiveIn(string scene) => _current != null && _current._fights.Active(scene);
+
     internal void ReceiveBegin(string scene, string flag, uint round) {
         if (!_connected) return;
+        _fights.Begin(scene, round);
         var here = SceneUtil.GetCurrentSceneName() == scene;
         var final = _rounds.Begin(scene, round, BossRally.BossFor(scene, flag) ?? "", here, Time.unscaledTime);
         if (final != null) Send(final, true);
@@ -51,6 +59,7 @@ internal sealed class BossDpsClient {
 
     internal void ReceiveFinish(string scene, uint round, byte kind, double duration) {
         if (!_connected) return;
+        _fights.Finish(scene, round);
         var final = _rounds.Finish(scene, round, SceneUtil.GetCurrentSceneName() == scene);
         if (final != null) Send(final, true);
     }

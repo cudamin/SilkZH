@@ -92,6 +92,7 @@ internal class GameManager {
         Ladders.LadderKeeper.Install(_clientManager);
         Scaling.DynamicScaling.Setup(_clientManager);
         BossDps.Install();
+        Client.RebindFix.Install();
     }
 
     /// <summary>

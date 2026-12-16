@@ -1,5 +1,6 @@
-param([string[]]$VerifiedRuns,[string]$Out='release-3.1.0',[string]$Version='3.1.0')
+param([string[]]$VerifiedRuns,[string]$Out='release-3.2.0',[string]$Version='3.2.0')
 $ErrorActionPreference='Stop'
+if ($Version -notmatch '^\d+\.\d+\.\d+$') { throw 'Specify a semantic release version such as 3.2.0' }
 Add-Type -AssemblyName System.IO.Compression,System.IO.Compression.FileSystem
 $root=$PSScriptRoot
 $g='C:\GOG Games\Hollow Knight Silksong'
@@ -41,7 +42,8 @@ if ($VerifiedRuns) {
 if (!(Test-Path -LiteralPath $out)) { [void][IO.Directory]::CreateDirectory($out) }
 $src=Join-Path $root 'src'
 $sourceZip=Join-Path $out 'Source-ZH.zip'
-$changed=@("2026-12-14 to 2026-12-15 | SilkZH $Version | SSMP 80da5b5")
+$built=Get-Date -Format 'yyyy-MM-dd'
+$changed=@("2026-12-14 to $built | SilkZH $Version | SSMP 80da5b5")
 $sums=@()
 if ((Get-Item -LiteralPath $out).Attributes.HasFlag([IO.FileAttributes]::ReparsePoint)) {throw 'Unexpected release location'}
 foreach ($name in @('Source-ZH.zip',"SilkZH-$Version-4P.zip","SilkZH-$Version-5P.zip")) {
@@ -93,7 +95,7 @@ foreach($n in 5,4) {
     $dll=Join-Path $root "steam-build\$n\SSMP.dll"
     if ($VerifiedRuns) {$dll=Join-Path $verified["$n-probe"].Folder 'SSMP.dll'}
     $pluginId=Get-SilkZhPluginId $dll $n
-    [IO.File]::WriteAllText($versionFile,"SilkZH $Version`r`nSilkZH 简中增强版，$n 人版（含房主）`r`nPlugin ID: $pluginId`r`nBase: Silkbound 0.3.40 / SSMP 80da5b5 / Steam build 33404`r`nBuilt 2026-12-15`r`n",[Text.Encoding]::UTF8)
+    [IO.File]::WriteAllText($versionFile,"SilkZH $Version`r`nSilkZH 简中增强版，$n 人版（含房主）`r`nPlugin ID: $pluginId`r`nBase: Silkbound 0.3.40 / SSMP 80da5b5 / Steam build 33404`r`nBuilt $built`r`n",[Text.Encoding]::UTF8)
     $doc=[string]([char]0x4f7f)+[char]0x7528+[char]0x8bf4+[char]0x660e+'.txt'
     $readme=Join-Path $out "README-$n.txt"
     [IO.File]::WriteAllText($readme,[IO.File]::ReadAllText("$root\$doc").Replace('{N}',[string]$n).Replace('{V}',$Version).Replace("`r`n","`n").Replace("`n","`r`n"),[Text.Encoding]::UTF8)

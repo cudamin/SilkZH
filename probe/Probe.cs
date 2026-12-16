@@ -757,12 +757,63 @@ public class Probe : BaseUnityPlugin {
         } finally { Destroy(root.gameObject); }
     }
 
+    private void VerifyBossHide(Assembly asm) {
+        var clientType = asm.GetType("SSMP.Game.BossDpsClient", true);
+        var current = AccessTools.Field(clientType, "_current").GetValue(null);
+        if (current == null) throw new Exception("BossDpsClient is not initialized");
+        var fights = Field(current, "_fights");
+        var preferences = asm.GetType("SSMP.Game.PartyPreferences", true);
+        var settings = AccessTools.Field(preferences, "_settings").GetValue(null);
+        var toggle = settings.GetType().GetProperty("PartyBossHide");
+        if (toggle == null) throw new Exception("Missing PartyBossHide preference");
+        var original = (bool)toggle.GetValue(settings);
+        var scene = UnityEngine.SceneManagement.SceneManager.GetActiveScene().name;
+        var container = new GameObject("Boss hide fixture");
+        var peer = new GameObject("Player Prefab", typeof(BoxCollider2D), typeof(MeshFilter), typeof(MeshRenderer), typeof(tk2dSprite));
+        peer.transform.SetParent(container.transform, false);
+        var glow = new GameObject("Wing glow", typeof(SpriteRenderer));
+        glow.transform.SetParent(peer.transform, false);
+        var username = new GameObject("Username", typeof(MeshFilter));
+        username.transform.SetParent(container.transform, false);
+        var nameRenderer = username.AddComponent<MeshRenderer>();
+        var bodyRenderer = peer.GetComponent<MeshRenderer>();
+        var glowRenderer = glow.GetComponent<SpriteRenderer>();
+        var overlap = peer.AddComponent(asm.GetType("SSMP.Game.Client.PeerOverlap", true));
+        try {
+            toggle.SetValue(settings, true);
+            Call(fights, "Begin", scene, 41u);
+            Call(overlap, "LateUpdate");
+            Check(bodyRenderer.forceRenderingOff && glowRenderer.forceRenderingOff && username.activeSelf &&
+                !nameRenderer.forceRenderingOff, "boss fight hides peer figure and keeps overhead name");
+
+            toggle.SetValue(settings, false);
+            Call(overlap, "LateUpdate");
+            Check(!bodyRenderer.forceRenderingOff && !glowRenderer.forceRenderingOff && !nameRenderer.forceRenderingOff,
+                "boss hide follows local switch");
+
+            toggle.SetValue(settings, true);
+            Call(overlap, "LateUpdate");
+            if (!bodyRenderer.forceRenderingOff || !glowRenderer.forceRenderingOff)
+                throw new Exception("Boss hide did not reapply after the switch");
+
+            Call(fights, "Finish", scene, 41u);
+            Call(overlap, "LateUpdate");
+            Check(!bodyRenderer.forceRenderingOff && !glowRenderer.forceRenderingOff &&
+                !nameRenderer.forceRenderingOff && username.activeSelf, "boss finish restores peer figure");
+        } finally {
+            toggle.SetValue(settings, original);
+            Call(fights, "Clear");
+            Destroy(container);
+        }
+    }
+
     private void Verify(BaseUnityPlugin plugin) {
         var asm = plugin.GetType().Assembly;
         var cap = (int)asm.GetType("SSMP.CoopLimit").GetField("Total").GetRawConstantValue();
         VerifyPartyMap(asm, cap);
         VerifyMasks(asm);
         VerifyWings(asm);
+        VerifyBossHide(asm);
         Check(((string)AccessTools.Method("SSMP.Util.FileUtil:GetConfigPath").Invoke(null,null)).EndsWith("LocalMenuTest"),"isolated configuration");
         VerifySceneReturn(asm);
         VerifyPatrol(asm);
@@ -824,6 +875,33 @@ public class Probe : BaseUnityPlugin {
         }
         AccessTools.Method("BossRule.RebindLook:HintFor").Invoke(null,new object[]{root.transform,names[0],null});
         Check(root.transform.Find("Rebind Hint").GetComponentInChildren<Text>(true).text.Contains("救起"), "rescue prompt");
+        var atCocoon = AccessTools.Method("BossRule.RebindRule:AtCocoon");
+        Check((bool)atCocoon.Invoke(null,new object[]{4f,0f}) && !(bool)atCocoon.Invoke(null,new object[]{4.6f,0f}),
+            "rebind reach widened");
+        Check(Harmony.GetPatchInfo(AccessTools.Method("BossRule.Rebind:GoDown"))?.Owners.Contains("silkbound.ssmp.zh.rebind") == true &&
+              Harmony.GetPatchInfo(AccessTools.Method("BossRule.Rebind:Received"))?.Owners.Contains("silkbound.ssmp.zh.rebind") == true,
+            "rebind ground and revive state hooks");
+        var rebindType = AccessTools.TypeByName("BossRule.Rebind");
+        var instanceField = AccessTools.Field(rebindType, "<Instance>k__BackingField");
+        var previousRebind = instanceField.GetValue(null);
+        var fakeRebind = System.Runtime.Serialization.FormatterServices.GetUninitializedObject(rebindType);
+        try {
+            AccessTools.Field(rebindType, "_down").SetValue(fakeRebind, true);
+            instanceField.SetValue(null, fakeRebind);
+            var messageType = AccessTools.TypeByName("BossRule.RebindMessage");
+            var freed = Activator.CreateInstance(messageType);
+            AccessTools.Field(messageType, "Yours").SetValue(freed, true);
+            var kindField = AccessTools.Field(messageType, "Kind");
+            var freedKind = Enum.Parse(AccessTools.TypeByName("BossRule.RebindKind"), "Freed");
+            kindField.SetValue(freed, kindField.FieldType.IsEnum ? freedKind : Convert.ChangeType(freedKind, kindField.FieldType));
+            var reviveArguments = new object[] { freed, false };
+            AccessTools.Method("SSMP.Game.Client.RebindFix:ReceivedPrefix").Invoke(null, reviveArguments);
+            Check((bool)reviveArguments[1], "rebind revive decision captured before release");
+            AccessTools.Field(rebindType, "_down").SetValue(fakeRebind, false);
+            Check(!(bool)AccessTools.Method("SSMP.Game.Client.RebindFix:OwnFreed").Invoke(null, new[] { freed }) &&
+                  (bool)reviveArguments[1], "rebind revive decision survives released state");
+            AccessTools.Method("SSMP.Game.Client.RebindFix:ReceivedPostfix").Invoke(null, new[] { reviveArguments[1] });
+        } finally { instanceField.SetValue(null, previousRebind); }
         var packetType = asm.GetType("SSMP.Networking.Packet.Packet");
         VerifyOutfitPackets(asm,serverSettings,packetType);
         VerifyRally(asm,serverSettings,packetType);

@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using SSMP.Util;
 using UnityEngine;
 
 namespace SSMP.Game.Client;
@@ -13,8 +14,10 @@ internal sealed class PeerOverlap : MonoBehaviour {
     private Transform? _attacks, _skills;
     private readonly List<Renderer> _renderers = new();
     private readonly List<Renderer> _hidden = new();
+    private readonly List<Renderer> _bossHidden = new();
     private float _nextEffectScan;
     private byte _effectMode;
+    private bool _bossHiding;
 
     private void Awake() {
         _sprite = GetComponent<tk2dSprite>();
@@ -24,6 +27,13 @@ internal sealed class PeerOverlap : MonoBehaviour {
     }
 
     private void LateUpdate() {
+        // The local boss fight hides every remote figure in its scene and leaves the
+        // player container's sibling Username label alone.
+        if (PartyPreferences.BossHide && BossDpsClient.FightActiveIn(SceneUtil.GetCurrentSceneName())) {
+            HideForBoss();
+            return;
+        }
+        ReleaseBoss();
         var hero = HeroController.instance;
         if (!hero || hero.gameObject == gameObject || !hero.gameObject.activeInHierarchy || hero.cState.dead || hero.cState.transitioning) {
             Restore();
@@ -35,6 +45,33 @@ internal sealed class PeerOverlap : MonoBehaviour {
             UpdateDecorations(PartyPreferences.Effects);
         }
         else Restore();
+    }
+
+    // Every renderer below the player object (sprite, attacks and decorations) is hidden,
+    // without touching colliders, materials, animation or the Username sibling. Rescanning
+    // each frame also catches effects spawned while the fight is running.
+    private void HideForBoss() {
+        if (!_bossHiding) {
+            _bossHiding = true;
+            _hidden.Clear();
+        }
+        GetComponentsInChildren(true, _renderers);
+        foreach (var renderer in _renderers) {
+            if (!renderer) continue;
+            if (!renderer.forceRenderingOff) renderer.forceRenderingOff = true;
+            if (!_bossHidden.Contains(renderer)) _bossHidden.Add(renderer);
+        }
+        _renderers.Clear();
+    }
+
+    private void ReleaseBoss() {
+        if (!_bossHiding) return;
+        _bossHiding = false;
+        foreach (var renderer in _bossHidden) if (renderer) renderer.forceRenderingOff = false;
+        _bossHidden.Clear();
+        _hidden.Clear();
+        _effectMode = byte.MaxValue;
+        _nextEffectScan = 0f;
     }
 
     internal void Apply(Bounds local, float seconds) {
@@ -105,6 +142,9 @@ internal sealed class PeerOverlap : MonoBehaviour {
         _fade = default;
         foreach (var renderer in _hidden) if (renderer) renderer.forceRenderingOff = false;
         _hidden.Clear();
+        foreach (var renderer in _bossHidden) if (renderer) renderer.forceRenderingOff = false;
+        _bossHidden.Clear();
+        _bossHiding = false;
         _nextEffectScan = 0f;
     }
 

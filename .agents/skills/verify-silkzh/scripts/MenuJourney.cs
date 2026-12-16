@@ -155,9 +155,9 @@ public sealed class MenuJourney : BaseUnityPlugin {
         Submit(initial);
         var path = new[] {
             ("Multiplayer", "多人游戏", "Party View", new[]{"用户名：", "入房时自动分配造型，每人独占一款", "创建房间", "加入房间", "同行设置"}),
-            ("Party View", "同行设置", "Back", new[]{"队友身影：", "动态淡化", "队友特效：", restart ? "完整" : "简化"}),
+            ("Party View", "同行设置", "Back", new[]{"队友身影：", "动态淡化", "队友特效：", "首领战队友：", "仅留名字", restart ? "完整" : "简化"}),
             ("Multiplayer", "多人游戏", "Party View", new[]{"创建房间", "加入房间", "同行设置"}),
-            ("Party View", "同行设置", "Back", new[]{"队友身影：", "动态淡化", "队友特效：", "完整"}),
+            ("Party View", "同行设置", "Back", new[]{"队友身影：", "动态淡化", "队友特效：", "首领战队友：", "仅留名字", "完整"}),
             ("Multiplayer", "多人游戏", "Host a Game", new[]{"用户名：", "创建房间", "加入房间", "同行设置"}),
             ("Host a Game", "创建房间", "Room Rules", new[]{"连接方式：", "房间可见性：", "房间规则", "创建"}),
             ("Room Rules", "房间规则", "Back", new[]{"玩法预设：", "首领集合：", "首领生命：", "常规加成", "每场救援：", "临时梯子：", "地图标记：",
@@ -202,12 +202,24 @@ public sealed class MenuJourney : BaseUnityPlugin {
                         throw new Exception("Removed party controls are still present");
                     var fade = screen.transform.Find("Content/Party Fade").GetComponentInChildren<MenuOptionHorizontal>();
                     var effects = screen.transform.Find("Content/Party Effects").GetComponentInChildren<MenuOptionHorizontal>();
-                    if (fade.navigation.selectOnDown != effects || effects.navigation.selectOnDown !=
+                    var boss = screen.transform.Find("Content/Party Boss").GetComponentInChildren<MenuOptionHorizontal>();
+                    if (fade.navigation.selectOnDown != effects || effects.navigation.selectOnDown != boss ||
+                        boss.navigation.selectOnDown !=
                         screen.transform.Find("Controls/ApplyButton").GetComponentInChildren<MenuButton>())
                         throw new Exception("Cannot navigate from fade to effects and back");
+                    if (boss.optionText.text.Trim() != "仅留名字")
+                        throw new Exception("Boss fight should hide peers by default");
                     if (!viewedEffects && !restart) {
                         MoveChoice(screen, "Party Effects", true);
                         yield return new WaitForSecondsRealtime(.4f);
+                        MoveChoice(screen, "Party Boss", true);
+                        yield return new WaitForSecondsRealtime(.4f);
+                        if (boss.optionText.text.Trim() != "保持显示")
+                            throw new Exception("Boss hide choice did not change");
+                        MoveChoice(screen, "Party Boss", false);
+                        yield return new WaitForSecondsRealtime(.4f);
+                        if (boss.optionText.text.Trim() != "仅留名字")
+                            throw new Exception("Boss hide choice did not return");
                     }
                     if (effects.optionText.text.Trim() != "完整") throw new Exception("Party Effects did not persist");
                     Record(viewedEffects ? "PASS Party Effects reopened" : "PASS Party Effects full and no retired controls");

@@ -8,6 +8,7 @@ internal static class PartyPreferences {
     internal static void Load(ModSettings settings) => _settings = settings;
     internal static byte Fade => _settings?.PartyFade ?? 0;
     internal static byte Effects => _settings?.PartyEffects ?? 0;
+    internal static bool BossHide => _settings?.PartyBossHide ?? true;
 
     // The results panel uses these tints alongside each player's name.
     private static readonly Color32[] Inks = {

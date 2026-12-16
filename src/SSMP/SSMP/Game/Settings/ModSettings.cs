@@ -80,6 +80,7 @@ internal partial class ModSettings : IModSettings {
     public byte PartyPanel { get; set; }
     public byte PartyFade { get; set; }
     public byte PartyEffects { get; set; }
+    public bool PartyBossHide { get; set; } = true;
     public bool PartySignals { get; set; } = true;
 
     /// <summary>
